@@ -1,0 +1,75 @@
+# CI and supply-chain gates (PLAN F0.2, SPEC B-7).
+# Every step must pass; the job "CI" is the required status check in the main ruleset.
+# Guarded by tests/tooling/ci-config.test.ts.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Least privilege: the token can only read the repository. No secrets are used anywhere,
+# so nothing sensitive exists in the environment while dependencies are installed.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Do not leave the token in .git/config for later steps.
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          # No dependency cache: a shared cache is one more thing that can be poisoned.
+          package-manager-cache: false
+
+      - name: Enable pnpm (corepack, version and SHA-512 from package.json)
+        run: corepack enable
+
+      # Install scripts are blocked by pnpm-workspace.yaml (allowBuilds, strictDepBuilds).
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      # Fails on any known vulnerability. Exceptions only via osv-scanner.toml
+      # with a reason and ignoreUntil (procedure: docs/testy/F0.2.md).
+      - name: OSV-Scanner
+        uses: docker://ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde
+        with:
+          args: scan source --lockfile=pnpm-lock.yaml
+
+      - name: Verify registry signatures and provenance
+        run: npm audit signatures
+
+      - name: Generate SBOM (CycloneDX)
+        run: pnpm sbom --sbom-format cyclonedx --sbom-type application > sbom.cdx.json
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 90

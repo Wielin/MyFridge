@@ -1,0 +1,48 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "timezone": "Europe/Warsaw",
+  "schedule": ["before 6am on monday"],
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "rangeStrategy": "pin",
+  "prConcurrentLimit": 5,
+  "dependencyDashboard": true,
+  "osvVulnerabilityAlerts": true,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on monday"]
+  },
+  "packageRules": [
+    {
+      "description": "GitHub Actions and CI images in one PR",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "Linting and typing toolchain moves together (typescript-eslint pins typescript)",
+      "matchPackageNames": [
+        "eslint",
+        "@eslint/js",
+        "eslint-plugin-svelte",
+        "typescript",
+        "typescript-eslint",
+        "prettier",
+        "svelte",
+        "@types/node"
+      ],
+      "groupName": "lint and types"
+    },
+    {
+      "description": "Test runner and bundler",
+      "matchPackageNames": ["vitest", "vite"],
+      "groupName": "vitest and vite"
+    },
+    {
+      "description": "Remaining minor and patch devDependencies",
+      "matchDepTypes": ["devDependencies"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "devDependencies (non-major)"
+    }
+  ]
+}
