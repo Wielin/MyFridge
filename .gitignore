@@ -16,4 +16,4 @@ dist/
 *.tsbuildinfo
 
 #Notatki lokalne (nauka, nie dokumentacja projektu)
-/tmp/
+/tmp
