@@ -1,0 +1,11 @@
+# Build context = repo root (infra/compose.yaml). Send only what images need.
+**/node_modules
+**/dist
+.git
+.github
+dokumenty
+docs
+tmp
+coverage
+**/.env
+**/*.tsbuildinfo

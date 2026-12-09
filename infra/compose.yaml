@@ -1,0 +1,118 @@
+# MyFridge stack (PLAN F0.3, SPEC B-7, B-8, B-9, B-10, ADR 0002).
+# Guarded by tests/infra/compose-config.test.ts and tests/infra/runtime.docker.test.ts.
+#
+#   host 127.0.0.1:8080 -> web (edge + internal) -> api (internal) -> db (internal)
+#
+# "internal" has no gateway, so api and db cannot open connections to the internet.
+# The web push allowlist (F5.1) will be a separate egress path, not a change to this network.
+#
+# Usage (from the repository root, reads secrets from ./.env via ../compose.yaml):
+#   docker compose up -d --build --wait
+
+name: myfridge
+
+services:
+  db:
+    image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+    # Start directly as the image's postgres user: the entrypoint then skips chown/su,
+    # so no capabilities are needed.
+    user: '70:70'
+    environment:
+      POSTGRES_USER: myfridge_owner
+      POSTGRES_DB: myfridge
+      # B-9: from POSTGRES_PASSWORD in the root .env (see .env.example). Only this service
+      # gets it. Compose secrets are not an option here: with read_only: true Compose accepts
+      # only file-based secrets, and secrets live only in .env (no secret files on disk).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
+    # Small footprint for 1-2 households (N-3 budget).
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=20
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:uid=70,gid=70,mode=0775
+      - /tmp:uid=70,gid=70,mode=1777
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 256m
+    pids_limit: 100
+    networks: [internal]
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'myfridge_owner', '-d', 'myfridge']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    image: myfridge-api:local
+    user: '65532:65532'
+    environment:
+      PORT: '3000'
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 256m
+    pids_limit: 100
+    networks: [internal]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # No shell or curl in the distroless image: use node itself.
+      test:
+        - CMD
+        - /nodejs/bin/node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    image: myfridge-web:local
+    user: '101:101'
+    environment:
+      NGINX_ENTRYPOINT_QUIET_LOGS: '1'
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 64m
+    pids_limit: 50
+    networks: [edge, internal]
+    # Loopback only; the TLS proxy in front of it comes in F0.4.
+    ports:
+      - '127.0.0.1:8080:8080'
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+networks:
+  edge: {}
+  internal:
+    internal: true
+
+volumes:
+  pgdata: {}

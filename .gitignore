@@ -15,5 +15,5 @@ coverage/
 dist/
 *.tsbuildinfo
 
-#Notatki lokalne (nauka, nie dokumentacja projektu)
+#Notatki lokalne
 /tmp

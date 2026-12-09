@@ -1,0 +1,8 @@
+# Entry point for the stack: `docker compose up -d --build --wait` from the repository root.
+# Services live in infra/compose.yaml; secrets and settings come from ./.env
+# (template: .env.example). A missing .env stops Compose with an error.
+name: myfridge
+
+include:
+  - path: infra/compose.yaml
+    env_file: .env

@@ -20,6 +20,12 @@
       "groupName": "GitHub Actions"
     },
     {
+      "description": "Base images in Dockerfiles and infra/compose.yaml (tag + digest, PLAN F0.3)",
+      "matchManagers": ["dockerfile", "docker-compose"],
+      "pinDigests": true,
+      "groupName": "container images"
+    },
+    {
       "description": "Linting and typing toolchain moves together (typescript-eslint pins typescript)",
       "matchPackageNames": [
         "eslint",

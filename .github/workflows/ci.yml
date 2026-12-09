@@ -53,6 +53,11 @@ jobs:
       - name: Test
         run: pnpm test
 
+      # PLAN F0.3 (B-8): builds and starts infra/compose.yaml, then checks non-root,
+      # read-only FS, dropped capabilities, limits and blocked egress (docker inspect + probes).
+      - name: Infra hardening and egress
+        run: pnpm test:infra
+
       # Fails on any known vulnerability. Exceptions only via osv-scanner.toml
       # with a reason and ignoreUntil (procedure: docs/testy/F0.2.md).
       - name: OSV-Scanner

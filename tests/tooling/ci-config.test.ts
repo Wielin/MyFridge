@@ -32,6 +32,8 @@ interface Workflow {
 
 interface PackageRule {
   groupName?: string;
+  matchManagers?: string[];
+  pinDigests?: boolean;
   automerge?: boolean;
 }
 
@@ -104,12 +106,13 @@ describe('CI workflow (.github/workflows/ci.yml)', () => {
     expect(install?.env).toBeUndefined();
   });
 
-  it('runs every gate in the order from PLAN F0.2', () => {
+  it('runs every gate in the order from PLAN F0.2 and F0.3', () => {
     const order = [
       stepIndex(runs('pnpm install --frozen-lockfile')),
       stepIndex(runs('pnpm lint')),
       stepIndex(runs('pnpm typecheck')),
-      stepIndex(runs('pnpm test')),
+      stepIndex((step) => step.run?.trim() === 'pnpm test'),
+      stepIndex(runs('pnpm test:infra')),
       stepIndex(osvScanner),
       stepIndex(runs('npm audit signatures')),
       stepIndex(runs('pnpm sbom --sbom-format cyclonedx')),
@@ -150,6 +153,15 @@ describe('Renovate policy (renovate.json)', () => {
   it('pins exact versions and action digests', () => {
     expect(renovate.rangeStrategy).toBe('pin');
     expect(renovate.extends).toContain('helpers:pinGitHubActionDigests');
+  });
+
+  it('keeps container base images pinned by digest (F0.3)', () => {
+    const images = renovate.packageRules.find(
+      (rule) =>
+        rule.matchManagers?.includes('dockerfile') === true &&
+        rule.matchManagers.includes('docker-compose'),
+    );
+    expect(images?.pinDigests).toBe(true);
   });
 
   it('groups updates and refreshes the lockfile', () => {
