@@ -1,46 +1,43 @@
 ---
 name: phase-tests
-description: Prowadzi TDD fazy planu MyFridge w dwóch trybach. "red" (przed kodem) zamienia punkty Auto/Gotowe gdy z docs/PLAN.md oraz wymagania SPEC w testy, które mają padać z właściwego powodu. "verify" (po kodzie) uruchamia testy, wykrywa oszukiwanie testów, zleca niezależny przegląd i zapisuje protokół docs/testy/<faza>.md. Używaj, gdy użytkownik pisze "testy fazy", "przetestuj F1.2", "zacznij fazę", "TDD", "napisz testy najpierw", "protokół testów", "czy faza jest gotowa", "checklista manualna", albo gdy rozpoczyna lub kończy implementację fazy.
+description: Prowadzi TDD fazy planu MyFridge w dwóch trybach. "red" (przed kodem) zamienia punkty Auto/Gotowe gdy z docs/PLAN.md i wymagania SPEC w testy, które mają padać z właściwego powodu. "verify" (po kodzie) uruchamia testy, wykrywa oszukiwanie testów, zleca niezależny przegląd i proponuje komunikat commita z dowodami. Używaj przy "testy fazy", "przetestuj F1.2", "zacznij fazę", "TDD", "czy faza jest gotowa", oraz na początku i końcu implementacji fazy.
 argument-hint: "<faza, np. F1.2> [red|verify]"
 ---
 
-# phase-tests: TDD fazy i dowód ukończenia
+# phase-tests: TDD fazy
 
-Argumenty: faza (np. `F1.2`) i tryb `red` lub `verify`. Bez trybu: jeśli w kodzie brak testów fazy, wybierz `red`, w przeciwnym razie `verify`, i powiedz to użytkownikowi. Bez fazy: pierwsza bez ✅ w `docs/PLAN.md`, potwierdź z użytkownikiem.
+Argumenty: faza (np. `F1.2`) i tryb `red` lub `verify`. Bez trybu: brak testów fazy w kodzie → `red`, inaczej `verify`; powiedz to użytkownikowi. Bez fazy: pierwsza bez ✅ w `docs/PLAN.md`, potwierdź z użytkownikiem.
 
-Cel: poprawny program, nie zielone testy. Zielony wynik ma sens tylko wtedy, gdy test opisuje intencję wymagania. Zasady TDD są w CLAUDE.md (sekcja „TDD”); ten skill je wykonuje. Nigdy nie commituj ani nie pushuj. Dokumenty po polsku, kod i komentarze po angielsku. Nie wpisuj wyniku, którego nie uzyskałeś.
+Zasady TDD (testy z intencji, zakazane skróty) są w CLAUDE.md. Nie commituj. Nie wpisuj wyniku, którego nie uzyskałeś.
 
-## Wspólny początek
+**Gdzie trafiają wyniki** (bez nowych plików w repo):
+- czerwone i zielone wyniki, mutacje, przeglądy: rozmowa i komunikat commita fazy;
+- stan kroków ręcznych (M*, G*): jedna linia `Stan manualny:` pod nagłówkiem fazy w `docs/PLAN.md`, np. `- **Stan manualny:** M1 ✔ 2026-12-14 Pixel 6a; M2 do wykonania`;
+- pliki pomocnicze (skrypty prób, kopie do mutacji, certyfikaty testowe): katalog tymczasowy poza repo, sprzątnięty po użyciu.
 
-1. Z `docs/PLAN.md` wyciągnij fazę: `Zakres`, `Auto`, `Manual`, `Gotowe gdy`, linię etapu. Z `docs/SPEC.md` przeczytaj wymagania o podanych ID (SPEC wygrywa z MVP).
-2. **Brak `Gotowe gdy` lub jest miękkie** ("działa", "przez tydzień", "zaakceptowane")? Zatrzymaj się i zaproponuj twarde: nazwane testy, liczby, artefakty, wpisy w protokole. Zapisz je w PLAN dopiero po akceptacji użytkownika. Nie zaczynaj kodu fazy bez tego.
-3. Wzorzec formatu: `docs/testy/F0.1.md`, `F0.2.md` (i kolejne istniejące).
+`docs/testy/F0.1–F0.3.md` to archiwum; nowych protokołów nie twórz.
 
-## Tryb `red` (przed kodem produkcyjnym)
+## Początek
 
-1. **Tabela pokrycia.** Dla każdego punktu `Auto` i każdego wymagania fazy: ID wymagania → opis zachowania → poziom (jednostkowy / integracyjny / bezpieczeństwa / E2E / manualny) → nazwa testu. Nazwa zaczyna się od `[F<x.y>][<ID>]`.
-2. **Pisz z intencji, nie z implementacji.** Nie czytaj kodu produkcyjnego, by dopasować do niego asercje. Asercje opisują obserwowalne zachowanie: wiersze w bazie, kody HTTP, stan zapasów, treść odpowiedzi. Nie wołaj wewnętrznych funkcji, jeśli zachowanie da się sprawdzić przez granicę (API, baza).
-3. **Środowisko.** Baza prawdziwa (Testcontainers PostgreSQL 16 z RLS), nigdy mock bazy. Zegar sterowalny, bez `sleep`. Nie mockuj testowanej jednostki. Klient nie jest zaufany: testy próbują podstawić `household_id`, rolę, autora, pewność OCR. Testy bezpieczeństwa w `tests/security/`.
-4. **Trudne do oszukania.** Dla logiki (ilości, terminy, arytmetyka, strefy czasowe, limity) dodaj test właściwościowy (`fast-check`, jeśli zależność jest zatwierdzona; inaczej zaproponuj ją z uzasadnieniem B-7) i min. 3 przypadki na regułę: typowy, graniczny, ujemny. Parser paragonów: wydziel ok. 30% fikstur do zbioru wstrzymanego, nie oglądaj ich przy pisaniu reguł.
-5. **Wersje ujemne.** Test strażniczy (lint, konfiguracja, reguła bezpieczeństwa) musi umieć zawieść: pokaż, że zły wsad daje czerwony wynik (wzorzec `tests/tooling/fixtures/`).
-6. **Czerwone.** Uruchom testy fazy. Każdy ma paść z właściwego powodu, czyli niespełnione zachowanie, nie literówka, brak importu ani błąd konfiguracji. Jeśli pada z innego powodu, popraw test. Test, który przechodzi bez kodu, nic nie dowodzi: popraw lub usuń z uzasadnieniem.
-7. **Zapis.** Utwórz szkic `docs/testy/<faza>.md` z sekcją „Czerwone” (polecenie, liczba padających, pierwszy błąd każdej grupy). Pokaż tabelę pokrycia i czerwone wyniki użytkownikowi. Dopiero potem implementacja (poza tym skillem), małymi krokami do zielonego.
+1. Z `docs/PLAN.md` weź `Zakres`, `Auto`, `Manual`, `Gotowe gdy`; ze `docs/SPEC.md` wymagania o danych ID (SPEC wygrywa z MVP).
+2. `Gotowe gdy` brak lub miękkie ("działa", "zaakceptowane")? Zaproponuj twarde (nazwane testy, liczby, artefakty) i zapisz po akceptacji. Bez tego nie zaczynaj kodu fazy.
 
-## Tryb `verify` (po kodzie)
+## `red` (przed kodem)
 
-1. **Uruchom.** Offline: `pnpm lint`, `pnpm typecheck`, `pnpm test`. Docker/sieć (`pnpm test:integration`, `pnpm test:infra`, `docker inspect`, egress): tylko po zgodzie użytkownika, w przeciwnym razie wypisz polecenia w osobnych blokach `bash` jako kroki dla niego. Kroki GitHub i urządzenia (G*, M*): zawsze dla właściciela.
-2. **Pokrycie `Gotowe gdy`.** Dla każdego punktu: który test lub artefakt go dowodzi i jaki wynik. Brak dowodu = punkt otwarty. Sprawdź, że wszystkie testy z tabeli `red` nadal istnieją i mają niezmienione asercje (porównaj z `git diff`; osłabienie lub usunięcie to ustalenie, nie poprawka).
-3. **Wykrywanie oszukiwania.** Przeszukaj diff kodu produkcyjnego i testów (Grep) pod kątem:
-   - stała zwrócona pod fiksturę, `if (input === '…')`, dane testowe wklejone do kodu produkcyjnego,
-   - `.skip`, `.only`, `.todo`, `xit`, zakomentowane testy,
-   - osłabione asercje (`toBe(x)` → `toBeDefined()`, `toThrow()` bez treści, brak asercji),
-   - mock zastępujący testowaną funkcję lub bazę,
-   - `catch` połykający błąd, `NODE_ENV === 'test'` w kodzie produkcyjnym,
-   - `any`, `@ts-ignore`, `eslint-disable` bez uzasadnienia.
-   Każde znalezisko zgłoś z `plik:linia`. Nie naprawiaj testów po cichu.
-4. **Mutacje.** Jeśli faza dotyka logiki czystej (`receipt-parser`, `resolveDefaultExpiry`, decyzja auto-zatwierdzenia, `withHousehold`) i Stryker jest skonfigurowany: uruchom, próg ≥ 80%, przeżyłe mutanty wypisz jako luki w testach. Jeśli nie jest skonfigurowany: zaproponuj dodanie (z uzasadnieniem B-7).
-5. **Niezależny przegląd.** Uruchom subagenta `test-reviewer` (podaj fazę, ID wymagań, listę plików testów i kodu). Dla faz z bazą, uwierzytelnianiem, API, frontendem, `infra/` lub zależnościami także `security-reviewer`. Raport podsumuj użytkownikowi; ustaleń nie ukrywaj ani nie łagodź.
-6. **Protokół.** Uzupełnij `docs/testy/<faza>.md` w formacie wzorcowym: tabela nagłówkowa (Data, Środowisko, Wymagania, Wynik ogólny); Co powstało; Decyzje w ramach fazy (kandydaci na ADR oznacz); Czerwone; Testy automatyczne (test / co sprawdza / wynik); Sprawdziany ujemne; Przegląd (werdykty `test-reviewer`, `security-reviewer`); Kryterium gotowości (każdy punkt `Gotowe gdy` z dowodem); kroki ręczne M1… i GitHub G1… ("do wykonania" dopóki nie wykonane, z polami data/urządzenie/wynik). Zapis po akceptacji.
-7. **Werdykt.** Faza jest gotowa tylko gdy: wszystkie punkty `Gotowe gdy` mają dowód, brak otwartych ustaleń o wadze wysokiej, kroki manualne wykonane. Wtedy podpowiedz: ✅ w PLAN (lokalnie, plik poza git), aktualizacja `docs/bezpieczenstwo/macierz.md`, ewentualny ADR w `docs/adr/`, uzasadnienie nowych zależności. Zaproponuj listę plików do `git add` i treść commita po polsku w stylu historii (`F1.2: …`, ID wymagań). Commit wykonuje użytkownik.
+1. Tabela pokrycia w rozmowie: ID wymagania → zachowanie → poziom (jedn./integr./bezp./E2E/manualny) → nazwa testu `[F<x.y>][<ID>] …`.
+2. Pisz z intencji, bez czytania kodu produkcyjnego pod asercje. Asercje na obserwowalnym zachowaniu (wiersze, kody HTTP, stan). Baza prawdziwa (Testcontainers), zegar sterowalny, bez `sleep`, bez mocka testowanej jednostki. Klient nie jest zaufany: próbuj podstawić `household_id`, rolę, autora, pewność OCR. Testy bezpieczeństwa w `tests/security/`.
+3. Logika (ilości, terminy, arytmetyka, limity): test właściwościowy (`fast-check`, zależność z uzasadnieniem B-7) i min. 3 przypadki na regułę: typowy, graniczny, ujemny. Parser: ok. 30% fikstur jako zbiór wstrzymany.
+4. Testy strażnicze mają wersję ujemną (zły wsad → czerwono, wzorzec `tests/tooling/fixtures/`).
+5. Uruchom: każdy test ma paść z właściwego powodu (nie literówka ani brak importu). Test przechodzący bez kodu popraw lub usuń z uzasadnieniem.
+6. Pokaż użytkownikowi tabelę i czerwone wyniki (polecenie, liczba padających, pierwszy błąd grupy); te same dane trafią potem do komunikatu commita i do promptu `test-reviewer`. Potem implementacja poza tym skillem.
 
-Jeśli test wydaje się błędny albo sprzeczny ze SPEC, zatrzymaj się i opisz to użytkownikowi; zmiana wymagania lub kryterium to jego decyzja.
+## `verify` (po kodzie)
+
+1. Uruchom offline: `pnpm lint`, `pnpm typecheck`, `pnpm test`. Docker/sieć (`pnpm test:integration`, `pnpm test:infra`) tylko po zgodzie; resztę, kroki GitHub i urządzeń podaj użytkownikowi w osobnych blokach `bash`.
+2. Każdy punkt `Gotowe gdy`: który test lub artefakt go dowodzi i jaki wynik; brak dowodu = otwarty. Sprawdź w `git diff`, że testy z `red` istnieją z niezmienionymi asercjami.
+3. Szukaj oszustw (Grep po diffie): stała pod fiksturę, `if (input === '…')`, `.skip`/`.only`/`.todo`, osłabione asercje, mock testowanej jednostki, połknięty `catch`, `NODE_ENV === 'test'`, `any`/`@ts-ignore`/`eslint-disable` bez uzasadnienia. Zgłoś z `plik:linia`; testów nie naprawiaj po cichu.
+4. Logika czysta (`receipt-parser`, `resolveDefaultExpiry`, auto-zatwierdzenie, `withHousehold`) i skonfigurowany Stryker: próg ≥ 80%, przeżyłe mutanty = luki. Brak Strykera: zaproponuj z uzasadnieniem B-7.
+5. Uruchom subagenta `test-reviewer` (faza, ID, pliki, wynik czerwonego etapu i lista mutacji, bo nie ma ich w żadnym pliku). Dla faz z bazą, auth, API, frontendem, `infra/` lub zależnościami także `security-reviewer`. Ustaleń nie łagodź.
+6. Werdykt: gotowe, gdy każdy punkt `Gotowe gdy` ma dowód, brak otwartych ustaleń o wadze wysokiej, a kroki manualne są wykonane. Wtedy: ✅ z datą w nagłówku fazy w PLAN, linia `Stan manualny:` uzupełniona, komunikat commita. Kroki niewykonane: linia `Stan manualny:` z „do wykonania”, bez ✅. Podaj listę plików do `git add` i komunikat commita po polsku (`F1.2: …`, ID wymagań, czerwone→zielone, wyniki testów). Macierz `docs/bezpieczenstwo/macierz.md` i ADR w `docs/adr/` tylko gdy faza tego wymaga.
+
+Test wydaje się błędny lub sprzeczny ze SPEC: zatrzymaj się i opisz użytkownikowi.
