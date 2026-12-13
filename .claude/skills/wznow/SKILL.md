@@ -1,10 +1,10 @@
 ---
-name: resume
+name: wznow
 description: Wznawia pracę nad MyFridge po przerwie. Szybko czyta repo (git, CLAUDE.md, docs/PLAN.md), ustala, która faza jest zrobiona i która w toku, dopasowuje niezacommitowane pliki do fazy i przedstawia kolejne kroki. Używaj na początku każdej sesji oraz zawsze, gdy użytkownik pisze "wznów", "resume", "gdzie skończyliśmy", "co dalej", "po przerwie", "jaki następny krok" lub zaczyna sesję bez konkretnego zadania. Tylko odczyt, niczego nie zmienia.
 allowed-tools: Read, Grep, Glob, Bash(git status:*), Bash(git log:*), Bash(git diff:*), Bash(git branch:*), Bash(pnpm typecheck:*), Bash(pnpm test:*), Bash(ls:*), Bash(grep:*)
 ---
 
-# resume: start sesji po przerwie
+# wznow: start sesji po przerwie
 
 Cel: w kilka minut odtworzyć kontekst i dać użytkownikowi krótki, konkretny raport po polsku. Pracujesz w trybie tylko do odczytu: nie edytujesz plików, nie commitujesz, nie pushujesz (CLAUDE.md).
 
