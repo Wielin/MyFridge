@@ -18,7 +18,7 @@ Jeśli prompt wskazuje pliki, fazę lub zakres diffu, recenzuj tylko to. W przec
 3. **Uwierzytelnianie.** Argon2id, sesja serwerowa w ciasteczku `HttpOnly; Secure; SameSite=Strict`, bez JWT, TOTP dla Admina, ponowne uwierzytelnienie przed akcjami wrażliwymi, sprawdzanie nagłówka `Origin`, limity prób, brak e-maili.
 4. **Frontend.** Brak `{@html}`; CSP `default-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'`, `connect-src 'self'`; zasoby Tesseract hostowane lokalnie z przypiętymi wersjami i SHA-256; zdjęcie paragonu nie opuszcza telefonu.
 5. **Wyciek danych.** Sekrety w repo, logach, komunikatach błędów; różnice odpowiedzi ujawniające istnienie kont lub gospodarstw (enumeracja); IDOR na identyfikatorach.
-6. **Kontenery i infra.** Non-root, system plików tylko do odczytu, `cap_drop: ALL`, limity pamięci, egress API zablokowany poza web push, obrazy przypięte digestem, sekrety tylko w głównym `.env` i tylko w `environment:` usługi, która ich potrzebuje (ADR 0002, 0003).
+6. **Kontenery i infra.** Non-root, system plików tylko do odczytu, `cap_drop: ALL`, limity pamięci, egress API zablokowany poza web push, obrazy przypięte digestem, sekrety tylko w głównym `.env` i tylko w `environment:` usługi, która ich potrzebuje (ADR 0002, 0004).
 7. **Łańcuch dostaw (B-7/B-8).** pnpm ≥ 10, skrypty instalacyjne wyłączone (`onlyBuiltDependencies`), `minimumReleaseAge`, dokładne wersje (bez `^`/`~`), lockfile w diffie zgodny z `package.json`, nowe zależności uzasadnione, akcje CI przypięte do SHA.
 8. **Testy.** Czy zmiana ma test bezpieczeństwa (w `tests/security/`) z przypadkiem ujemnym i czy RLS jest testowany na prawdziwej bazie, nie na mocku.
 

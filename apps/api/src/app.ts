@@ -13,7 +13,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     bodyLimit: BODY_LIMIT_BYTES,
     // Default serializers log method, URL and status only: no headers, cookies or bodies.
     logger: options.logger ?? false,
-    // Do not trust X-Forwarded-* yet; the proxy chain is defined in F0.4.
+    // Do not trust X-Forwarded-* yet: the trusted reverse proxy is pinned in F2 (ADR 0004).
     trustProxy: false,
   });
 

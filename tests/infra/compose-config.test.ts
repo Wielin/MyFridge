@@ -1,6 +1,6 @@
-// Static guards for container hardening and the TLS edge (PLAN F0.3, F0.4,
-// SPEC B-6, B-7, B-8, B-9, B-10, K6).
-// Reads infra/compose.yaml and the Dockerfiles; no Docker needed.
+// Static guards for container hardening and the single entry point behind an external TLS
+// reverse proxy (PLAN F0.3, F0.4, SPEC B-6, B-7, B-8, B-9, B-10, K6, ADR 0004).
+// Reads infra/compose.yaml, the Dockerfiles and the web nginx config; no Docker needed.
 // Runtime checks (docker inspect, egress) live in runtime.docker.test.ts.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -60,12 +60,7 @@ function envEntries(svc: Service): [string, string][] {
     : Object.entries(env);
 }
 
-const DOCKERFILES = [
-  'apps/api/Dockerfile',
-  'apps/web/Dockerfile',
-  'infra/certbot/Dockerfile',
-  'infra/proxy/Dockerfile',
-];
+const DOCKERFILES = ['apps/api/Dockerfile', 'apps/web/Dockerfile'];
 const DIGEST_REF = /^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$/;
 
 /** FROM lines of a Dockerfile as [image, stageName?]. */
@@ -158,28 +153,27 @@ describe('networks (B-8: API egress blocked)', () => {
     expect(db.ports).toBeUndefined();
   });
 
-  // F0.3 had web publish 127.0.0.1:8080; F0.4 puts the TLS proxy in front (ADR 0003).
-  it('[F0.4][B-6] publishes a port only from proxy: 443 -> 8443 on BIND_ADDR, loopback by default', () => {
+  // TLS ends at an external reverse proxy (ADR 0004): web is the only entry point, published
+  // on WEB_BIND (the address the proxy forwards to), loopback by default.
+  it('[F0.4][B-6] publishes a port only from web: 8080 on WEB_BIND/WEB_PORT, loopback by default', () => {
     for (const [name, svc] of Object.entries(services)) {
-      if (name === 'proxy') continue;
+      if (name === 'web') continue;
       expect(svc.ports, name).toBeUndefined();
     }
-    expect(service('proxy').ports).toEqual(['${BIND_ADDR:-127.0.0.1}:443:8443']);
+    expect(service('web').ports).toEqual(['${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:8080']);
   });
 
-  it('[F0.4][B-6] proxy sits on edge only: it reaches web, never api or db', () => {
-    expect(service('proxy').networks).toEqual(['edge']);
+  it('[F0.4][B-6] web is the only service on edge; it bridges to api on internal', () => {
     expect(service('web').networks).toEqual(['edge', 'internal']);
+    for (const [name, svc] of Object.entries(services)) {
+      if (name === 'web') continue;
+      expect(svc.networks ?? [], name).not.toContain('edge');
+    }
   });
 
-  it('[F0.4][K6] certbot is alone on its own network with internet access', () => {
-    const certbot = service('certbot');
-    expect(certbot.networks).toEqual(['acme']);
-    expect(compose.networks.acme?.internal ?? false).toBe(false);
-    for (const [name, svc] of Object.entries(services)) {
-      if (name === 'certbot') continue;
-      expect(svc.networks ?? [], name).not.toContain('acme');
-    }
+  it('[F0.4][ADR 0004] runs exactly db, api and web: no TLS proxy or certbot in the stack', () => {
+    expect(Object.keys(services).sort()).toEqual(['api', 'db', 'web']);
+    expect(Object.keys(compose.networks).sort()).toEqual(['edge', 'internal']);
   });
 });
 
@@ -261,105 +255,63 @@ describe('secrets come from the root .env (B-9)', () => {
   });
 });
 
-const CF_TOKEN = 'CLOUDFLARE_API_TOKEN';
-
-/** All environment values of a service joined, to look for references to a variable. */
-/** Everything a service definition can pass on: environment, build args, command, labels. */
-const envText = (svc: Service): string =>
-  [...envEntries(svc).map(([key, value]) => `${key}=${value}`), JSON.stringify(svc)].join('\n');
-
-describe('DNS token (B-9, K6)', () => {
-  it('[F0.4][B-9][K6] certbot gets the Cloudflare token from .env (required)', () => {
-    const entry = envEntries(service('certbot')).find(([key]) => key === CF_TOKEN);
-    expect(entry?.[1]).toMatch(new RegExp(`^\\$\\{${CF_TOKEN}:\\?[^}]*\\}$`));
-  });
-
-  it('[F0.4][K6] no other service, the API above all, references the token', () => {
+describe('no DNS token or TLS keys in the stack (B-9, K6, ADR 0004)', () => {
+  // The certificate and the DNS token live outside the stack (ADR 0004).
+  it('[F0.4][K6] no service, the API above all, references a DNS token or ACME settings', () => {
     for (const [name, svc] of Object.entries(services)) {
-      if (name === 'certbot') continue;
-      expect(envText(svc), name).not.toContain(CF_TOKEN);
-      expect(envText(svc), name).not.toMatch(/CLOUDFLARE|CF_/);
+      expect(JSON.stringify(svc), name).not.toMatch(/CLOUDFLARE|CF_|ACME|DNS_TOKEN/i);
     }
   });
 
-  it('[F0.4][K6] the token is interpolated in infra/compose.yaml exactly once (certbot)', () => {
-    // Counts `${CLOUDFLARE_API_TOKEN`: every interpolation hands the value to some container.
-    const matches = repoFile('infra/compose.yaml').match(/\$\{CLOUDFLARE_API_TOKEN\b/g) ?? [];
-    expect(matches).toHaveLength(1);
+  it('[F0.4][K6] neither infra/compose.yaml nor .env.example asks for a DNS token', () => {
+    expect(repoFile('infra/compose.yaml')).not.toMatch(/CLOUDFLARE|ACME_/);
+    expect(repoFile('.env.example')).not.toMatch(/^(CLOUDFLARE_API_TOKEN|ACME_\w+|DOMAIN)=/m);
   });
 
-  it('[F0.4][B-9] the credentials file is written to tmpfs with umask 077, never to the volume', () => {
-    const entrypoint = repoFile('infra/certbot/entrypoint.sh');
-    expect(entrypoint).toMatch(/^umask 077$/m);
-    expect(entrypoint).toMatch(/--dns-cloudflare-credentials\s+\/tmp\//);
-    expect(entrypoint).not.toMatch(/\/etc\/letsencrypt\/[^\s]*\.ini/);
-    // Tracing would print the token into the container log.
-    expect(entrypoint).not.toMatch(/^\s*set\s+-[a-z]*x/m);
-    expect(service('certbot').tmpfs ?? []).toEqual(
-      expect.arrayContaining([expect.stringMatching(/^\/tmp(:|$)/)]),
-    );
-  });
-});
-
-describe('certificates volume (B-6)', () => {
-  const mounts = (svc: Service): string[] =>
-    (svc.volumes ?? []).filter((v) => v.split(':')[0] === 'certs');
-
-  it('[F0.4][B-6] certbot writes the certs volume, proxy mounts it read-only, nobody else sees it', () => {
-    expect(compose.volumes).toHaveProperty('certs');
-    expect(mounts(service('certbot'))).toEqual(['certs:/etc/letsencrypt']);
-    expect(mounts(service('proxy'))).toEqual(['certs:/certs:ro']);
+  it('[F0.4][B-9] no service mounts a certificate or private key', () => {
+    expect(compose.volumes ?? {}).not.toHaveProperty('certs');
     for (const [name, svc] of Object.entries(services)) {
-      if (name === 'certbot' || name === 'proxy') continue;
-      expect(mounts(svc), name).toEqual([]);
+      for (const volume of svc.volumes ?? []) {
+        expect(volume, name).not.toMatch(/cert|letsencrypt|\.pem|\.key/i);
+      }
     }
   });
-
-  it('[F0.4][B-6] proxy starts only after certbot has a certificate', () => {
-    const proxy = parse(repoFile('infra/compose.yaml')) as {
-      services: { proxy: { depends_on?: Record<string, { condition?: string }> } };
-    };
-    expect(proxy.services.proxy.depends_on?.certbot?.condition).toBe('service_healthy');
-  });
 });
 
-describe('proxy TLS configuration (B-6)', () => {
+describe('web nginx config: what the browser gets through the proxy (B-6, B-10)', () => {
   // Read per test, so a missing file fails each test instead of the whole module.
   const directives = (name: string): string[] =>
     [
-      ...repoFile('infra/proxy/proxy.conf') // One directive per line, ending in `;` (a quoted value may contain `;` itself).
+      ...repoFile('infra/nginx/web.conf') // One directive per line, ending in `;` (a quoted value may contain `;` itself).
         .matchAll(new RegExp(`^\\s*${name}\\s+(.+);\\s*$`, 'gm')),
     ].map((m) => (m[1] ?? '').trim());
 
-  it('[F0.4][B-6] sends HSTS for at least a year on every response', () => {
+  // Set here, under version control and test, whatever the reverse proxy is.
+  it('[F0.4][B-6] sends HSTS for at least a year on every response, without preload', () => {
     const headers = directives('add_header').filter((h) => /^Strict-Transport-Security\b/i.test(h));
     expect(headers).toHaveLength(1);
     const [hsts = ''] = headers;
     expect(hsts).toMatch(/\balways$/);
+    expect(hsts).not.toMatch(/preload/i);
     const maxAge = Number(/max-age=(\d+)/.exec(hsts)?.[1] ?? 'NaN');
     expect(maxAge).toBeGreaterThanOrEqual(31_536_000);
   });
 
-  it('[F0.4][B-6] allows only TLS 1.2 and 1.3', () => {
-    expect(directives('ssl_protocols')).toEqual(['TLSv1.2 TLSv1.3']);
+  it('[F0.4][B-6] listens on plain 8080 only (TLS ends at the reverse proxy)', () => {
+    expect(directives('listen')).toEqual(['8080']);
   });
 
-  it('[F0.4][B-6] listens only with TLS, on 8443', () => {
-    const listens = directives('listen');
-    expect(listens.length).toBeGreaterThan(0);
-    for (const listen of listens) expect(listen).toMatch(/^8443 ssl\b/);
-  });
-
-  it('[F0.4][B-6] reads the certificate from the certbot lineage on the read-only volume', () => {
-    expect(directives('ssl_certificate')).toEqual(['/certs/live/myfridge/fullchain.pem']);
-    expect(directives('ssl_certificate_key')).toEqual(['/certs/live/myfridge/privkey.pem']);
-  });
-
-  it('[F0.4][B-10] hides the version, caps the body at 64k and forwards only to web', () => {
+  it('[F0.4][B-10] hides the version, caps the body at 64k and forwards only to the API', () => {
     expect(directives('server_tokens')).toEqual(['off']);
     expect(directives('client_max_body_size')).toEqual(['64k']);
-    const upstreams = directives('proxy_pass');
-    expect(upstreams.length).toBeGreaterThan(0);
-    for (const upstream of upstreams) expect(upstream).toBe('http://web:8080');
+    expect(directives('proxy_pass')).toEqual(['http://api:3000/']);
+  });
+
+  it('[F0.4][B-6] passes on the scheme and client address the proxy set, not its own', () => {
+    // $scheme here is plain http and $remote_addr is the proxy, so both come from its headers.
+    const headers = directives('proxy_set_header');
+    expect(headers).toContain('X-Forwarded-Proto $http_x_forwarded_proto');
+    expect(headers).toContain('X-Forwarded-For $http_x_forwarded_for');
+    expect(headers.join('\n')).not.toMatch(/X-Forwarded-Proto \$scheme/);
   });
 });

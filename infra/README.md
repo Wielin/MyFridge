@@ -1,10 +1,10 @@
 # infra
 
-Stos Docker Compose: `proxy` (nginx, TLS i HSTS, jedyny publikowany port), `certbot` (Let's
-Encrypt DNS-01 na Cloudflare), `db` (PostgreSQL 16), `api` (Fastify), `web` (nginx: pliki statyczne i brama
-`/api`). Usługi są w `infra/compose.yaml`, punkt wejścia to `compose.yaml` w katalogu głównym.
-Sieci i blokada egress: `docs/adr/0002-siec-i-egress.md`; TLS i certyfikaty:
-`docs/adr/0003-tls-i-certyfikaty.md`.
+Stos Docker Compose: `db` (PostgreSQL 16), `api` (Fastify), `web` (nginx: pliki statyczne,
+brama `/api`, nagłówki bezpieczeństwa; jedyny publikowany port). TLS kończy się w zewnętrznym
+reverse proxy, poza tym stosem. Usługi są w `infra/compose.yaml`, punkt wejścia to `compose.yaml`
+w katalogu głównym. Sieci i blokada egress: `docs/adr/0002-siec-i-egress.md`; TLS:
+`docs/adr/0004-tls-poza-stosem.md`.
 
 ## Sekrety (B-9)
 
@@ -33,52 +33,20 @@ ją w `docker inspect`, co wymaga dostępu do Dockera, czyli praw roota na hośc
 Nowy sekret: zmienna w `.env.example` (pusta wartość) + `${NAZWA:?…}` w `environment:` tej
 usługi, która go potrzebuje. Test `compose-config.test.ts` pilnuje obu.
 
-## HTTPS: przygotowanie (raz, F0.4)
-
-1. **Token Cloudflare.** My Profile → API Tokens → Create Token → Custom token. Uprawnienia:
-   tylko `Zone` → `DNS` → `Edit`. Zone Resources: `Include` → `Specific zone` → Twoja domena.
-   Zalecane: Client IP Address Filtering (publiczny adres wyjściowy VM) i data wygaśnięcia
-   (pamiętać o wymianie). Cloudflare nie zawęża tokenu do rekordów TXT: token może zmienić każdy
-   rekord tej strefy (ADR 0003, odchylenie od B-9).
-2. **Rekord DNS (K7).** W strefie: rekord `A` `app` → adres Tailscale VM (`tailscale ip -4`),
-   Proxy status: **DNS only** (szara chmurka).
-3. **`.env`.** Uzupełnić `DOMAIN` (np. `app.example.com`), `BIND_ADDR` (adres Tailscale VM),
-   `CLOUDFLARE_API_TOKEN`. Pierwsza próba na stagingu Let's Encrypt (limity produkcji są
-   niskie):
-
-   ```bash
-   ACME_SERVER=https://acme-staging-v02.api.letsencrypt.org/directory
-   ```
-
-   Po udanej próbie: `ACME_SERVER=` (pusta = produkcja), usunąć wolumen z certyfikatem
-   stagingowym i uruchomić ponownie:
-
-   ```bash
-   docker compose down && docker volume rm myfridge_certs
-   ```
-
 ## Uruchomienie
 
 ```bash
 docker compose up -d --build --wait
 ```
 
-Pierwszy start czeka, aż `certbot` zdobędzie certyfikat (ok. 1 min: propagacja DNS 30 s).
-Postęp:
+`web` słucha na `WEB_BIND:WEB_PORT` z `.env` (puste = `127.0.0.1:8080`), zwykłym HTTP. Na ten
+adres kieruje ruch reverse proxy z TLS. Nagłówek HSTS wysyła `web`.
 
-```bash
-docker compose logs -f certbot
-```
-
-Sprawdzenie z maszyny w tailnecie (zaufanie, nazwa, ważność ≥ 14 dni, HSTS ≥ rok):
+Sprawdzenie wdrożenia (zaufanie, nazwa, ważność ≥ 14 dni, HSTS ≥ rok):
 
 ```bash
 pnpm check:tls app.example.com
 ```
-
-Certbot próbuje odnowić certyfikat co 12 h (odnawia, gdy zostaje < 30 dni), `proxy`
-przeładowuje go co 12 h. Gdy zostaje < 14 dni, `certbot` jest `unhealthy`
-(`docker compose ps`): sprawdzić `docker compose logs certbot` (np. wygasły token).
 
 ## Testy
 
@@ -86,8 +54,8 @@ przeładowuje go co 12 h. Gdy zostaje < 14 dni, `certbot` jest `unhealthy`
   `.env.example` (`tests/infra/compose-config.test.ts`).
 - `pnpm test`: także `tests/infra/check-tls.test.ts` (skrypt `check:tls` na lokalnych serwerach
   HTTPS z jednorazowym CA).
-- `pnpm test:infra`: stawia osobny projekt `myfridge-verify` (proxy na porcie 18443, własny
-  wolumen, tymczasowy plik env z losowym hasłem i fałszywym tokenem, bez czytania Twojego
-  `.env`), sprawdza `docker inspect`, sekrety, read-only FS, egress, TLS i HSTS na proxy (cert z
-  jednorazowego CA, bez Let's Encrypt) oraz obsługę tokenu w certbocie, potem usuwa wszystko
-  (`tests/infra/runtime.docker.test.ts`).
+- `pnpm test:infra`: stawia osobny projekt `myfridge-verify` (`web` na `127.0.0.1:18080`,
+  własny wolumen, tymczasowy plik env z losowym hasłem, bez czytania Twojego `.env`), sprawdza
+  `docker inspect`, sekrety, brak tokenu DNS, read-only FS, egress, HSTS i limit 413 na `web`,
+  potem usuwa wszystko (`tests/infra/runtime.docker.test.ts`). TLS jest poza stosem, więc całą
+  ścieżkę sprawdza tylko `pnpm check:tls` na wdrożeniu.

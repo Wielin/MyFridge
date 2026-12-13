@@ -20,7 +20,7 @@ Dwie sieci Docker w `infra/compose.yaml`:
 - `internal` z `internal: true`: Docker nie tworzy dla niej bramy ani reguł NAT, więc kontenery
   tylko w tej sieci nie mają trasy do internetu ani do hosta. Są w niej `api` i `db` i tylko tam.
   Brak `ports:` dla obu.
-- `edge` (zwykła sieć bridge): kontener `web` (od F0.4 także `proxy`, ADR 0003).
+- `edge` (zwykła sieć bridge): wyłącznie kontener `web`.
 
 `web` (nginx-unprivileged) jest w obu sieciach i działa jako brama: serwuje pliki statyczne i
 przekazuje `/api/*` do `api:3000`. Publikuje jeden port, wyłącznie na `127.0.0.1:8080`. W F0.4
@@ -47,5 +47,6 @@ kontenerów api i db kończą się błędem, a api nadal łączy się z db).
   w `internal` i w sieci z wyjściem. API dostanie adres tego proxy w konfiguracji. Test egress
   rozszerzy się o przypadek „usługa push osiągalna, inne hosty nie”.
 - Każdy nowy kontener z dostępem do danych trafia tylko do `internal`; test statyczny pilnuje,
-  że port publikuje wyłącznie `web` i tylko na loopback. **Od F0.4 (ADR 0003):** port publikuje
-  wyłącznie `proxy` (`${BIND_ADDR:-127.0.0.1}:443`), a `web` nie ma żadnego.
+  że port publikuje wyłącznie `web` i tylko na loopback. **Od F0.4 (ADR 0004):** port nadal
+  publikuje wyłącznie `web`, na adresie `${WEB_BIND:-127.0.0.1}`; TLS kończy się w zewnętrznym
+  reverse proxy, poza tym stosem.

@@ -1,10 +1,14 @@
 # ADR 0003: TLS na brzegu i certyfikaty Let's Encrypt (DNS-01)
 
-- Status: przyjęta
+- Status: zastąpiona przez ADR 0004 (2026-12-13)
 - Data: 2026-12-13
 - Faza: F0.4
 - Wymagania: B-6 (HTTPS, HSTS), B-8 (utwardzenie kontenerów), B-9 (sekrety), K6 (token DNS),
   K7 (adres Tailscale w publicznym DNS), D4 (hosting)
+
+> Wdrożenie tej decyzji (kontenery `proxy` i `certbot`) jest w commicie `6c075fe`. ADR 0004
+> przenosi TLS do istniejącego reverse proxy właściciela, poza stos; ta decyzja zostaje jako zapis
+> rozważonego wariantu i punkt wyjścia, gdyby trzeba było hostować bez zewnętrznego reverse proxy.
 
 ## Kontekst
 
