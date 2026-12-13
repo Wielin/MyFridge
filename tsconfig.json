@@ -3,7 +3,8 @@
   "compilerOptions": {
     "noEmit": true,
     "allowJs": true,
-    "checkJs": true
+    "checkJs": true,
+    "allowImportingTsExtensions": true
   },
-  "include": ["*.ts", "*.js", "tests/**/*.ts", "apps/*/src/**/*.ts"]
+  "include": ["*.ts", "*.js", "tests/**/*.ts", "infra/**/*.ts", "apps/*/src/**/*.ts"]
 }

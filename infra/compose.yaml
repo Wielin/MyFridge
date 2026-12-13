@@ -1,7 +1,8 @@
-# MyFridge stack (PLAN F0.3, SPEC B-7, B-8, B-9, B-10, ADR 0002).
+# MyFridge stack (PLAN F0.3, F0.4, SPEC B-6..B-10, ADR 0002, ADR 0003).
 # Guarded by tests/infra/compose-config.test.ts and tests/infra/runtime.docker.test.ts.
 #
-#   host 127.0.0.1:8080 -> web (edge + internal) -> api (internal) -> db (internal)
+#   host ${BIND_ADDR}:443 -> proxy (edge, TLS) -> web (edge + internal) -> api (internal) -> db
+#   certbot (acme, internet) -> certs volume (rw) -> proxy (ro)
 #
 # "internal" has no gateway, so api and db cannot open connections to the internet.
 # The web push allowlist (F5.1) will be a separate egress path, not a change to this network.
@@ -96,9 +97,7 @@ services:
     mem_limit: 64m
     pids_limit: 50
     networks: [edge, internal]
-    # Loopback only; the TLS proxy in front of it comes in F0.4.
-    ports:
-      - '127.0.0.1:8080:8080'
+    # No published port: reachable only through proxy (F0.4).
     depends_on:
       api:
         condition: service_healthy
@@ -109,10 +108,104 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # TLS edge: the only published port. Sees web on edge, never api or db.
+  proxy:
+    build:
+      context: ..
+      dockerfile: infra/proxy/Dockerfile
+    image: myfridge-proxy:local
+    user: '101:101'
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    volumes:
+      - certs:/certs:ro
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 64m
+    pids_limit: 50
+    networks: [edge]
+    # BIND_ADDR from .env: the VM's Tailscale address (100.x) in production.
+    # Empty or unset falls back to loopback, never to all interfaces.
+    ports:
+      - '${BIND_ADDR:-127.0.0.1}:443:8443'
+    depends_on:
+      certbot:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      # Liveness only: the certificate names the domain, not 127.0.0.1, so skip verification
+      # here. Trust and expiry are checked from outside by `pnpm check:tls`.
+      test:
+        [
+          'CMD',
+          'wget',
+          '-q',
+          '--no-check-certificate',
+          '-O',
+          '/dev/null',
+          'https://127.0.0.1:8443/',
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # Let's Encrypt via DNS-01 on Cloudflare (B-6). K6: the only holder of the DNS token,
+  # alone on the acme network (needs the internet), no access to web, api or db.
+  certbot:
+    build:
+      context: ..
+      dockerfile: infra/certbot/Dockerfile
+    image: myfridge-certbot:local
+    user: '101:101'
+    environment:
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN in .env (see .env.example)}
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env (see .env.example)}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      # Staging for trials: https://acme-staging-v02.api.letsencrypt.org/directory
+      ACME_SERVER: ${ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+    read_only: true
+    tmpfs:
+      # The credentials file lives here (B-9): memory only, gone on restart.
+      - /tmp:uid=101,gid=101,mode=0700,size=1m
+      - /var/lib/letsencrypt:uid=101,gid=101,mode=0700,size=16m
+      - /var/log/letsencrypt:uid=101,gid=101,mode=0700,size=16m
+    volumes:
+      - certs:/etc/letsencrypt
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 128m
+    pids_limit: 50
+    networks: [acme]
+    healthcheck:
+      # Healthy only while the certificate is valid for at least 14 more days (same threshold
+      # as `pnpm check:tls`): a silently failing renewal turns the container unhealthy.
+      test:
+        - CMD
+        - openssl
+        - x509
+        - -checkend
+        - '1209600'
+        - -noout
+        - -in
+        - /etc/letsencrypt/live/myfridge/fullchain.pem
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      # First issuance waits for DNS propagation (30 s) plus the ACME round trips.
+      start_period: 5m
+      start_interval: 5s
+    restart: unless-stopped
+
 networks:
   edge: {}
   internal:
     internal: true
+  # Outbound only, for Let's Encrypt and the Cloudflare API. Nothing else is attached.
+  acme: {}
 
 volumes:
   pgdata: {}
+  certs: {}
