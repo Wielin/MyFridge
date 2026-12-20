@@ -122,6 +122,13 @@ describe('[F0.2][B-7] CI workflow (.github/workflows/ci.yml)', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
+  it('[F1.1][B-2] runs the integration tests on a real PostgreSQL after the unit tests', () => {
+    const unit = stepIndex((step) => step.run?.trim() === 'pnpm test');
+    const integration = stepIndex((step) => step.run?.trim() === 'pnpm test:integration');
+    expect(integration).toBeGreaterThan(unit);
+    expect(integration).toBeLessThan(stepIndex(osvScanner));
+  });
+
   it('scans the pnpm lockfile with OSV-Scanner', () => {
     const osv = ciJob?.steps[stepIndex(osvScanner)];
     expect(osv?.with?.args).toBe('scan source --lockfile=pnpm-lock.yaml');

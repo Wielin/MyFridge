@@ -19,7 +19,7 @@ Prompt podaje fazę (np. `F1.2`), ID wymagań i pliki. Jeśli czegoś brakuje, u
 4. **Antywzorce**, każdy z `plik:linia`:
    - tautologia: oczekiwana wartość liczona tym samym kodem, który testujemy,
    - asercje słabe lub nieobecne (`toBeDefined`, `toBeTruthy`, brak `expect`, `toThrow()` bez treści),
-   - mock testowanej jednostki albo bazy tam, gdzie PLAN wymaga prawdziwej (RLS, Testcontainers),
+   - mock testowanej jednostki albo bazy tam, gdzie PLAN wymaga prawdziwej (RLS, `pnpm test:integration`),
    - `.skip`, `.only`, `.todo`, zakomentowane testy,
    - testy zależne od kolejności, `sleep`, prawdziwego zegara, wspólnego stanu,
    - kod produkcyjny dopasowany do fikstur (`if (input === '…')`, `NODE_ENV === 'test'`, dane testowe w kodzie),

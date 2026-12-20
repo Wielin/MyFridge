@@ -53,6 +53,11 @@ jobs:
       - name: Test
         run: pnpm test
 
+      # PLAN F1.1, F1.3 (B-2): real PostgreSQL 16 (same image as infra/compose.yaml) via
+      # `docker run`; migrations, database roles, later RLS.
+      - name: Integration tests (PostgreSQL)
+        run: pnpm test:integration
+
       # PLAN F0.3 (B-8): builds and starts infra/compose.yaml, then checks non-root,
       # read-only FS, dropped capabilities, limits and blocked egress (docker inspect + probes).
       - name: Infra hardening and egress

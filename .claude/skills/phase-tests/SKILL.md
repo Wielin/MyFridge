@@ -25,7 +25,7 @@ Zasady TDD (testy z intencji, zakazane skróty) są w CLAUDE.md. Nie commituj. N
 ## `red` (przed kodem)
 
 1. Tabela pokrycia w rozmowie: ID wymagania → zachowanie → poziom (jedn./integr./bezp./E2E/manualny) → nazwa testu `[F<x.y>][<ID>] …`.
-2. Pisz z intencji, bez czytania kodu produkcyjnego pod asercje. Asercje na obserwowalnym zachowaniu (wiersze, kody HTTP, stan). Baza prawdziwa (Testcontainers), zegar sterowalny, bez `sleep`, bez mocka testowanej jednostki. Klient nie jest zaufany: próbuj podstawić `household_id`, rolę, autora, pewność OCR. Testy bezpieczeństwa w `tests/security/`.
+2. Pisz z intencji, bez czytania kodu produkcyjnego pod asercje. Asercje na obserwowalnym zachowaniu (wiersze, kody HTTP, stan). Baza prawdziwa (`pnpm test:integration`, PostgreSQL przez `docker run`, ADR 0005), zegar sterowalny, bez `sleep`, bez mocka testowanej jednostki. Klient nie jest zaufany: próbuj podstawić `household_id`, rolę, autora, pewność OCR. Testy bezpieczeństwa w `tests/security/`.
 3. Logika (ilości, terminy, arytmetyka, limity): test właściwościowy (`fast-check`, zależność z uzasadnieniem B-7) i min. 3 przypadki na regułę: typowy, graniczny, ujemny. Parser: ok. 30% fikstur jako zbiór wstrzymany.
 4. Testy strażnicze mają wersję ujemną (zły wsad → czerwono, wzorzec `tests/tooling/fixtures/`).
 5. Uruchom: każdy test ma paść z właściwego powodu (nie literówka ani brak importu). Test przechodzący bez kodu popraw lub usuń z uzasadnieniem.
