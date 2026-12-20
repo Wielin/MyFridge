@@ -1,0 +1,262 @@
+# Model zagrożeń MyFridge
+
+- Wersja: szkielet startowy (F0.5, 2026-12-13); rozwijany w kolejnych fazach, kompletny w F10.3.
+- Źródła: SPEC §5 (ryzyka K1–K18), MVP §11 (zagrożenia bez numerów, tu ZM1–ZM12), ADR 0002 i 0004.
+- Powiązania: `macierz.md` (zagrożenie → wymaganie → test), `polityka-zaleznosci.md` (B-7).
+- Pilnuje: `tests/security/threat-docs.test.ts` (każde zagrożenie ma opis i dokładnie jeden wiersz
+  w macierzy).
+
+## Zakres i założenia
+
+MyFridge to samodzielnie hostowana PWA dla 1–2 gospodarstw domowych. Model obejmuje aplikację:
+przeglądarkę na telefonie (PWA, OCR), kontenery `web`, `api`, `db` oraz kopie zapasowe. Nie obejmuje
+infrastruktury właściciela (hiperwizor, sieć, reverse proxy z TLS, DNS); z niej model przyjmuje
+tylko założenia zapisane w ADR 0004.
+
+### Aktywa
+
+- Dane gospodarstwa: zapasy, terminy, lista zakupów, aliasy, statystyki zużycia.
+- Konta: hasła (hash Argon2id), sekrety TOTP, kody zapasowe, sesje.
+- Integralność decyzji serwera: auto-zatwierdzanie paragonu, role, przynależność do gospodarstwa.
+- Sekrety wdrożenia: hasło bazy, klucze VAPID, klucz szyfrowania kopii.
+- Kopie zapasowe bazy (szyfrowane, retencja 5 dni).
+- Dostępność usługi na słabym telefonie i małej VM.
+
+### Granice zaufania
+
+1. **Telefon → reverse proxy (TLS).** Klient nie jest zaufany: wszystko, co przychodzi z
+   przeglądarki (szkic paragonu, pewność OCR, rola, `household_id`, autor), serwer sprawdza sam.
+2. **Reverse proxy → `web`.** TLS kończy się poza stosem (ADR 0004). Reverse proxy jest elementem
+   zaufanym: widzi cały ruch, także ciasteczka sesji (ZN1).
+3. **`web` → `api` → `db`.** `api` i `db` są tylko w sieci `internal` bez wyjścia do internetu
+   (ADR 0002). Aplikacja łączy się z bazą rolą bez `BYPASSRLS`; izolację gospodarstw wymusza RLS.
+4. **`api` → usługi web push.** Jedyny planowany ruch wychodzący (F5.1), przez allowlistę.
+5. **Kopie zapasowe → lokalizacja poza VM.** Zaszyfrowane przed opuszczeniem VM (D-3).
+
+### Konwencja identyfikatorów
+
+- `K1–K18`: ryzyka z SPEC §5, numeracja bez zmian.
+- `ZM1–ZM12`: zagrożenia z MVP §11 w kolejności, w jakiej je tam wymieniono.
+- `ZN1…`: zagrożenia dodane później (decyzje architektoniczne, przeglądy).
+
+Część zagrożeń z MVP pokrywa się z ryzykami SPEC (np. ZM5 = K15); każde ma własny wiersz w
+macierzy, a opis wskazuje odpowiednik.
+
+## Ryzyka z SPEC §5 (K1–K18)
+
+### K1: Atak na łańcuch dostaw npm
+
+Przejęta paczka lub złośliwy skrypt instalacyjny uruchamia kod w CI, w obrazie API lub w
+przeglądarce. **Wpływ:** wyciek danych, przejęcie serwera lub frontu. **Zabezpieczenia:**
+zapobieganie według B-7 (`polityka-zaleznosci.md`) oraz ograniczanie skutków według B-8: kontener
+API bez roota, z systemem plików tylko do odczytu, bez uprawnień jądra i bez wyjścia do internetu
+(ADR 0002); CSP `connect-src 'self'` na froncie (F2.6).
+
+### K2: Błąd RLS z pulą połączeń
+
+`SET` zamiast `SET LOCAL` albo zapytanie poza transakcją zostawia kontekst gospodarstwa na
+połączeniu z puli i następne żądanie widzi cudze dane. **Wpływ:** wyciek między gospodarstwami.
+**Zabezpieczenia:** B-2, jedyny helper `withHousehold` z `set_config(…, true)` w transakcji, test
+„brak kontekstu = 0 wierszy” i test dwóch gospodarstw na każdym endpoincie (F1.2).
+
+### K3: Samodzielnie napisane uwierzytelnianie zawiera błąd
+
+Sesje, TOTP i limity prób są składane samodzielnie (D1). **Wpływ:** przejęcie konta.
+**Zabezpieczenia:** sprawdzone biblioteki niskiego poziomu (`@node-rs/argon2`, `otpauth`), testy
+według WSTG i przegląd kodu auth według ASVS V6/V7 (F2.1–F2.3, F10.1).
+
+### K4: Słabe powiązanie zaproszenia z adresem e-mail
+
+Bez wysyłki maili nie da się sprawdzić, że osoba z linkiem jest właścicielem podanego adresu.
+**Wpływ:** wejście obcej osoby do gospodarstwa. **Zabezpieczenia:** TTL 24 h, jednorazowość,
+odwołanie, przekazanie osobiście lub kodem QR; admin widzi nowych członków i może ich usunąć (A-6,
+A-8, F2.4). Ograniczenie opisane w dokumentacji.
+
+### K5: Jedyny admin traci hasło i TOTP
+
+Bez maila nie ma samoobsługowego odzyskiwania. **Wpływ:** utrata dostępu do gospodarstwa.
+**Zabezpieczenia:** kody zapasowe (A-3), wielu adminów (A-7, D15), procedura CLI z audytem (A-10).
+
+### K6: Token API DNS pozwala wystawiać certyfikaty dla domeny
+
+Kto ma token DNS, może wystawić ważny certyfikat dla domeny i podszyć się pod aplikację.
+**Wpływ:** podszycie się pod domenę. **Zabezpieczenia:** od ADR 0004 token DNS i certyfikat są
+poza stosem aplikacji (u reverse proxy właściciela); żaden kontener MyFridge nie dostaje tokenu,
+co sprawdzają testy statyczne i na żywym stosie (B-9).
+
+### K7: Publiczny rekord DNS ujawnia adres Tailscale
+
+Rekord domeny wskazuje prywatny adres 100.x. **Wpływ:** niewielki wyciek informacji o
+infrastrukturze; adres jest osiągalny tylko z tailnetu. **Zabezpieczenia:** świadomie
+zaakceptowane (SPEC §5); przy certyfikacie wildcard nazwa hosta aplikacji nie trafia do logów
+Certificate Transparency.
+
+### K8: Pamięć OCR na iOS Safari i słabym Androidzie
+
+Pamięć WASM rośnie i nie maleje; kilka skanów pod rząd może zamknąć kartę. **Wpływ:** awaria
+strony, utrata szkicu. **Zabezpieczenia:** skalowanie przed OCR, jeden worker zamykany po skanie,
+przetwarzanie po jednym zdjęciu, ręczne dodanie jako ścieżka awaryjna (R-2, N-4, N-5, F7.3).
+
+### K9: Dokładność OCR poniżej 70% na papierze termicznym
+
+**Wpływ:** funkcja skanowania (P1) mało użyteczna. **Zabezpieczenia:** słownik skrótów, aliasy,
+parser per sieć; OCR jest P1, więc rdzeń działa bez niego (D18). Pomiar w F7.6.
+
+### K10: Zestaw testowy OCR jest niereprezentatywny
+
+Autor zbiera paragony sam, więc zestaw może nie pokrywać produktów i układów. **Wpływ:** zawyżony
+wynik pomiaru. **Zabezpieczenia:** paragony syntetyczne, raport per sieć, pomiar na paragonach
+spoza zestawu (F7.1, F7.6).
+
+### K11: Prawdziwe paragony zawierają dane wrażliwe
+
+Końcówka karty, karta lojalnościowa, miejsce i czas zakupu. **Wpływ:** wyciek przez repozytorium.
+**Zabezpieczenia:** zdjęcia nigdy nie opuszczają telefonu w działającej aplikacji (R-2); obrazy
+testowe tylko w katalogu `/dokumenty` ignorowanym przez git, do repo trafia oczekiwany wynik JSON
+bez danych płatności (F7.1).
+
+### K12: Web push na iOS jest zawodny
+
+Push działa tylko w PWA zainstalowanej na ekranie głównym (iOS ≥ 16.4) i bywa wstrzymywany w tle.
+**Wpływ:** brak powiadomień na iPhonie. **Zabezpieczenia:** świadomie best-effort (N-5); widok
+„co wygasa” na ekranie głównym (Z-3); instrukcja instalacji w aplikacji (F5.1).
+
+### K13: Zatrucie aliasów
+
+Pomyłka lub przejęte konto domownika uczy aplikację błędnych powiązań nazwa → produkt. **Wpływ:**
+błędne auto-zatwierdzenia kolejnych paragonów. **Zabezpieczenia:** alias tylko z jawnej poprawki,
+auto-zatwierdzanie po 2 potwierdzeniach, nadpisanie z potwierdzeniem, audyt, cofanie przez admina,
+limit 5000 aliasów (L-1–L-3, D10, F8.1, F8.3).
+
+### K14: Spreparowany szkic paragonu
+
+Klient wysyła szkic z fałszywą pewnością, ujemnymi ilościami lub ogromną liczbą linii. **Wpływ:**
+zatrucie danych, wyczerpanie zasobów. **Zabezpieczenia:** schemat Zod `strict` z limitami (R-5),
+decyzja o auto-zatwierdzeniu wyłącznie na kryteriach serwera, pewność od klienta ignorowana (R-11),
+limity zasobów (B-10).
+
+### K15: Stored XSS z tekstu OCR
+
+Tekst z paragonu (lub wpisany ręcznie) zawiera znaczniki, które przeglądarka wykonuje. **Wpływ:**
+przejęcie sesji. **Zabezpieczenia:** domyślne escapowanie Svelte, zakaz `{@html}` wymuszony
+linterem, CSP bez `unsafe-inline` dla skryptów (B-4, F2.6).
+
+### K16: Retencja kopii 5 dni
+
+Błąd zauważony po 6 dniach jest nieodwracalny. **Wpływ:** utrata danych. **Zabezpieczenia:**
+świadomy kompromis na rzecz prywatności (D16); eksport przez admina jako ręczna kopia (D-1); test
+odtworzenia co 120 dni (F6.2).
+
+### K17: Wolny rozwój przy jednym autorze
+
+**Wpływ:** niedowiezienie funkcji P0. **Zabezpieczenia:** kolejność etapów w PLAN (rdzeń i
+bezpieczeństwo przed OCR), P2 wycięte, przy braku czasu tniemy OCR (D18).
+
+### K18: Synchronizacja offline listy zakupów
+
+Operacje wykonane offline wracają z opóźnieniem, w duplikatach lub w konflikcie. **Wpływ:** rozjazd
+listy. **Zabezpieczenia:** identyfikator operacji generowany przez klienta, serwer idempotentny,
+„ostatni zapis wygrywa” (S-2, D12, F4.2).
+
+## Zagrożenia z MVP §11 (ZM1–ZM12)
+
+### ZM1: IDOR między gospodarstwami
+
+Użytkownik podaje identyfikator zasobu innego gospodarstwa w ścieżce lub w ciele żądania.
+**Wpływ:** odczyt lub zmiana cudzych danych. **Zabezpieczenia:** autoryzacja obiektowa na każdym
+endpoincie (B-1) i druga warstwa w bazie, RLS (B-2); test dwóch gospodarstw na każdej trasie
+(F1.2, F2.2, F10.1). Odpowiednik ryzyka K2 po stronie API.
+
+### ZM2: Przejęcie lub zgadnięcie zaproszenia
+
+Link lub kod QR trafia do niepowołanej osoby albo token da się zgadnąć. **Wpływ:** wejście do
+gospodarstwa. **Zabezpieczenia:** losowy token, w bazie tylko hash, TTL 24 h, jednorazowość,
+odwołanie (A-6, F2.4). Związane z K4.
+
+### ZM3: Przejęcie konta
+
+Zgadywanie hasła, kradzież sesji, CSRF. **Wpływ:** dostęp do danych gospodarstwa w imieniu ofiary.
+**Zabezpieczenia:** Argon2id, limity prób per konto i per IP (A-1, A-2), sesja w ciasteczku
+`HttpOnly`/`Secure`/`SameSite=Strict`, sprawdzanie `Origin` (B-5), TOTP dla admina (A-3). Związane
+z K3.
+
+### ZM4: Eskalacja Użytkownik → Admin (mass assignment)
+
+Domownik dopisuje do żądania `role`, `householdId` lub `createdBy`. **Wpływ:** przejęcie
+gospodarstwa. **Zabezpieczenia:** schematy Zod `strict`, rola i przynależność nigdy z ciała
+żądania (B-3), nadanie roli Admin tylko po ponownym uwierzytelnieniu (A-4, A-7).
+
+### ZM5: Stored XSS z tekstu OCR
+
+Jak K15, z naciskiem na tekst przychodzący ze skanu paragonu. **Zabezpieczenia:** B-4; nazwy z
+OCR wyświetlane wyłącznie jako tekst na ekranie potwierdzenia (F7.5).
+
+### ZM6: Spreparowany szkic paragonu (w tym fałszywa pewność OCR)
+
+Jak K14: klient omija własny interfejs i wysyła dowolny JSON. **Zabezpieczenia:** R-5, R-11;
+pewność OCR od klienta nie wpływa na decyzję serwera (F7.4, F8.3).
+
+### ZM7: Zatrucie aliasów lub statystyk
+
+Ręczne lub przez przejęte konto: błędne aliasy (K13) albo sztuczne zużycia zmieniające medianę
+czasu zużycia. **Wpływ:** błędne auto-zatwierdzenia i podpowiedzi terminu. **Zabezpieczenia:** L-1,
+D10; mediana tylko podpowiada i nigdy nie nadpisuje terminu użytkownika (T-4, D9).
+
+### ZM8: Łańcuch dostaw silnika OCR (WASM, model)
+
+Podmieniony plik WASM, worker lub model językowy Tesseract.js. **Wpływ:** wykonanie obcego kodu w
+przeglądarce. **Zabezpieczenia:** pliki hostowane lokalnie, przypięte wersje, sumy SHA-256
+sprawdzane w buildzie (B-7), CSP `script-src 'self' 'wasm-unsafe-eval'` z uzasadnionym wyjątkiem
+(B-4, F7.3).
+
+### ZM9: Wejście z Share Target i z pliku e-paragonu
+
+Złośliwy plik udostępniony do aplikacji albo spreparowany PDF e-paragonu. **Wpływ:** awaria lub
+wykonanie kodu w przeglądarce. **Zabezpieczenia:** Web Share Target wycięty w SPEC §2; import
+e-paragonu (R-12) to P2 w opcjonalnym Etapie 9, który ma własne kryterium „uszkodzony PDF nie
+blokuje UI”. W tej wersji brak powierzchni ataku.
+
+### ZM10: Manipulacja logiką domeny
+
+Duplikat paragonu, ujemne ilości, zużycie ponad stan, cofnięcie zmienionych pozycji. **Wpływ:**
+niespójne zapasy. **Zabezpieczenia:** sztuka = rekord, brak ujemnych ilości, konflikt przy
+zużyciu już zużytego (Z-4, D7), deduplikacja paragonu (R-9), cofnięcie tylko nietkniętych pozycji
+(R-10, D11).
+
+### ZM11: Wyczerpanie zasobów
+
+Duże ciała żądań, zalew żądań, ciężkie operacje na małej VM. **Wpływ:** niedostępność usługi.
+**Zabezpieczenia:** limit ciała 64 KiB w `web` i w API, limity pamięci i procesów kontenerów
+(B-8, B-10), limity szkicu (R-5), rate limiting API (F2.1).
+
+### ZM12: Wyciek w powiadomieniach i logach
+
+Treść push przechodzi przez serwery Apple/Google i jest widoczna na ekranie blokady; logi i audyt
+mogą utrwalić dane osobowe. **Wpływ:** ujawnienie danych domowników. **Zabezpieczenia:** push bez
+nazw produktów (S-4, D17), audyt bez danych osobowych i treści paragonów, retencja 90 dni (D-4),
+logger API bez nagłówków, ciasteczek i treści żądań (F5.1, F6.1).
+
+## Zagrożenia dodane (ZN)
+
+### ZN1: Zewnętrzny reverse proxy z TLS jest elementem zaufanym
+
+TLS, certyfikat i token DNS są poza stosem (ADR 0004). Reverse proxy widzi cały ruch, w tym
+ciasteczka sesji, a odcinek reverse proxy → `web` to zwykły HTTP. **Wpływ:** przejęcie reverse
+proxy lub dostęp do portu `web` z pominięciem proxy daje podsłuch i modyfikację ruchu.
+**Zabezpieczenia po stronie aplikacji:** stos nie przechowuje żadnego sekretu TLS ani DNS, `web`
+domyślnie słucha tylko na loopbacku, nagłówki bezpieczeństwa (HSTS, docelowo CSP) ustawia `web`,
+więc nie zależą od konfiguracji proxy. **Założenie wdrożeniowe (ADR 0004):** port `web` osiąga
+tylko reverse proxy. Ryzyko szczątkowe przyjęte.
+
+### ZN2: Podszycie nagłówka X-Forwarded-For
+
+Jeśli API zaufa `X-Forwarded-For` od dowolnego nadawcy, atakujący podaje cudzy adres i omija
+limity prób logowania per IP. **Wpływ:** zgadywanie haseł bez blokady (A-2). **Zabezpieczenia:**
+API ma `trustProxy: false`; w F2.1 zaufany zostaje wyłącznie adres reverse proxy (ADR 0004).
+
+### ZN3: Dowolny nagłówek Host w linkach
+
+`web` przyjmuje każdy `Host` (`server_name _`). Jeśli aplikacja zbuduje z niego link zaproszenia
+lub resetu, atakujący może podsunąć link do obcej domeny. **Wpływ:** przejęcie tokenu zaproszenia.
+**Zabezpieczenia:** linki budowane z konfiguracji, nie z `Host`; `web` odrzuca inne nazwy niż
+domena aplikacji (F2.4, ADR 0004).
