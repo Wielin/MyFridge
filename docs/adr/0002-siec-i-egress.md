@@ -5,7 +5,7 @@
 - Faza: F0.3
 - Wymagania: B-8 (blokada egress z API), B-10, K1 (atak na łańcuch dostaw)
 
-> Numer 0001 jest zarezerwowany dla ADR stosu (D1–D3), który powstaje w F0.5.
+> ADR stosu (D1–D3): `0001-stos.md`.
 
 ## Kontekst
 

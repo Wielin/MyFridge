@@ -50,7 +50,7 @@ Przejęta paczka lub złośliwy skrypt instalacyjny uruchamia kod w CI, w obrazi
 przeglądarce. **Wpływ:** wyciek danych, przejęcie serwera lub frontu. **Zabezpieczenia:**
 zapobieganie według B-7 (`polityka-zaleznosci.md`) oraz ograniczanie skutków według B-8: kontener
 API bez roota, z systemem plików tylko do odczytu, bez uprawnień jądra i bez wyjścia do internetu
-(ADR 0002); CSP `connect-src 'self'` na froncie (F2.6).
+(ADR 0002; od F5.1 z wąską allowlistą usług push, zob. ZN8); CSP `connect-src 'self'` na froncie (F2.6).
 
 ### K2: Błąd RLS z pulą połączeń
 
@@ -89,7 +89,7 @@ co sprawdzają testy statyczne i na żywym stosie (B-9).
 Rekord domeny wskazuje prywatny adres 100.x. **Wpływ:** niewielki wyciek informacji o
 infrastrukturze; adres jest osiągalny tylko z tailnetu. **Zabezpieczenia:** świadomie
 zaakceptowane (SPEC §5); przy certyfikacie wildcard nazwa hosta aplikacji nie trafia do logów
-Certificate Transparency.
+Certificate Transparency. Przy certyfikacie jednodomenowym nazwa hosta trafia do logów CT; to również jest akceptowane.
 
 ### K8: Pamięć OCR na iOS Safari i słabym Androidzie
 
@@ -139,18 +139,20 @@ limity zasobów (B-10).
 
 Tekst z paragonu (lub wpisany ręcznie) zawiera znaczniki, które przeglądarka wykonuje. **Wpływ:**
 przejęcie sesji. **Zabezpieczenia:** domyślne escapowanie Svelte, zakaz `{@html}` wymuszony
-linterem, CSP bez `unsafe-inline` dla skryptów (B-4, F2.6).
+linterem, CSP bez `unsafe-inline` dla skryptów (B-4, F2.6). Uwaga dla F2.6: `adapter-static` generuje w `index.html` skrypt startowy inline, więc CSP bez
+`unsafe-inline` wymaga skrótów (hash) z buildu w nagłówku z `web.conf` albo CSP w znaczniku meta;
+wybór zapisze ADR w F2.6.
 
 ### K16: Retencja kopii 5 dni
 
 Błąd zauważony po 6 dniach jest nieodwracalny. **Wpływ:** utrata danych. **Zabezpieczenia:**
 świadomy kompromis na rzecz prywatności (D16); eksport przez admina jako ręczna kopia (D-1); test
-odtworzenia co 120 dni (F6.2).
+odtworzenia co 120 dni (F6.2). Warunek akceptacji: cicha awaria kopii jest wykrywana (ZN4).
 
 ### K17: Wolny rozwój przy jednym autorze
 
 **Wpływ:** niedowiezienie funkcji P0. **Zabezpieczenia:** kolejność etapów w PLAN (rdzeń i
-bezpieczeństwo przed OCR), P2 wycięte, przy braku czasu tniemy OCR (D18).
+bezpieczeństwo przed OCR), P2 wycięte, przy braku czasu tniemy OCR (D18). To ryzyko projektowe, nie bezpieczeństwa; cięcie zakresu nigdy nie dotyczy wymagań P0 bezpieczeństwa.
 
 ### K18: Synchronizacja offline listy zakupów
 
@@ -188,13 +190,15 @@ gospodarstwa. **Zabezpieczenia:** schematy Zod `strict`, rola i przynależność
 
 ### ZM5: Stored XSS z tekstu OCR
 
-Jak K15, z naciskiem na tekst przychodzący ze skanu paragonu. **Zabezpieczenia:** B-4; nazwy z
-OCR wyświetlane wyłącznie jako tekst na ekranie potwierdzenia (F7.5).
+Jak K15, z naciskiem na tekst przychodzący ze skanu paragonu (nazwy pozycji). **Wpływ:** wykonanie
+skryptu w sesji domownika, przejęcie sesji. **Zabezpieczenia:** B-4; nazwy z OCR wyświetlane
+wyłącznie jako tekst na ekranie potwierdzenia (F7.5).
 
 ### ZM6: Spreparowany szkic paragonu (w tym fałszywa pewność OCR)
 
-Jak K14: klient omija własny interfejs i wysyła dowolny JSON. **Zabezpieczenia:** R-5, R-11;
-pewność OCR od klienta nie wpływa na decyzję serwera (F7.4, F8.3).
+Jak K14: klient omija własny interfejs i wysyła dowolny JSON, np. z pewnością 100% dla każdej
+pozycji. **Wpływ:** auto-zatwierdzenie błędnych pozycji, zatrucie zapasów. **Zabezpieczenia:** R-5,
+R-11; pewność OCR od klienta nie wpływa na decyzję serwera (F7.4, F8.3).
 
 ### ZM7: Zatrucie aliasów lub statystyk
 
@@ -235,6 +239,9 @@ Treść push przechodzi przez serwery Apple/Google i jest widoczna na ekranie bl
 mogą utrwalić dane osobowe. **Wpływ:** ujawnienie danych domowników. **Zabezpieczenia:** push bez
 nazw produktów (S-4, D17), audyt bez danych osobowych i treści paragonów, retencja 90 dni (D-4),
 logger API bez nagłówków, ciasteczek i treści żądań (F5.1, F6.1).
+Dotyczy też logów dostępu nginx w `web` (adresy, ścieżki z identyfikatorami) i logów Dockera:
+domyślny sterownik `json-file` nie ma rotacji, więc logi rosną bez limitu i mają inną retencję niż
+90 dni z D-4. Rotacja (`logging:` w `infra/compose.yaml`) i zakres logów dostępu: F6.1.
 
 ## Zagrożenia dodane (ZN)
 
@@ -247,12 +254,20 @@ proxy lub dostęp do portu `web` z pominięciem proxy daje podsłuch i modyfikac
 domyślnie słucha tylko na loopbacku, nagłówki bezpieczeństwa (HSTS, docelowo CSP) ustawia `web`,
 więc nie zależą od konfiguracji proxy. **Założenie wdrożeniowe (ADR 0004):** port `web` osiąga
 tylko reverse proxy. Ryzyko szczątkowe przyjęte.
+Gdy port `web` jest osiągalny z pominięciem proxy (np. `WEB_BIND` na adresie LAN bez ograniczeń),
+ciasteczka `Secure` i HSTS nie chronią odcinka HTTP, a nagłówki `X-Forwarded-*` da się podrobić;
+aplikacja ufa tym nagłówkom tylko od znanego hopu (ZN2, F2.1).
 
-### ZN2: Podszycie nagłówka X-Forwarded-For
+### ZN2: Podszycie lub utrata adresu klienta (X-Forwarded-For)
 
-Jeśli API zaufa `X-Forwarded-For` od dowolnego nadawcy, atakujący podaje cudzy adres i omija
-limity prób logowania per IP. **Wpływ:** zgadywanie haseł bez blokady (A-2). **Zabezpieczenia:**
-API ma `trustProxy: false`; w F2.1 zaufany zostaje wyłącznie adres reverse proxy (ADR 0004).
+Łańcuch to reverse proxy → `web` → `api`. Gniazdo `api` widzi adres kontenera `web`, a `web` przekazuje
+`X-Forwarded-For` bez zmian. Przy `trustProxy: false` (stan obecny) wszyscy klienci mają w API ten sam
+adres, więc limit prób per IP (A-2) staje się jednym globalnym limitem. Po zaufaniu złemu hopowi
+lewy wpis `X-Forwarded-For` jest podrabialny. **Wpływ:** jeden atakujący blokuje logowanie wszystkim
+(DoS) albo omija limit per IP podając cudzy adres. **Zabezpieczenia (F2.1):** `web` dopisuje adres
+nadawcy (`$proxy_add_x_forwarded_for`), API ufa wyłącznie adresowi `web` i bierze skrajnie prawy
+niezaufany wpis; test z podrobionym lewym wpisem `X-Forwarded-For`. Limit per konto (A-2) działa
+niezależnie od adresu.
 
 ### ZN3: Dowolny nagłówek Host w linkach
 
@@ -260,3 +275,53 @@ API ma `trustProxy: false`; w F2.1 zaufany zostaje wyłącznie adres reverse pro
 lub resetu, atakujący może podsunąć link do obcej domeny. **Wpływ:** przejęcie tokenu zaproszenia.
 **Zabezpieczenia:** linki budowane z konfiguracji, nie z `Host`; `web` odrzuca inne nazwy niż
 domena aplikacji (F2.4, ADR 0004).
+
+### ZN4: Kopie zapasowe
+
+Kopia bazy (D-3) opuszcza VM. **Wpływ:** przejęcie VM z kluczem prywatnym `age` ujawnia wszystkie
+kopie; utrata klucza prywatnego uniemożliwia odtworzenie; cicha awaria zadania kopii przy retencji
+5 dni jest nieodwracalna po 6 dniach (K16). **Zabezpieczenia (F6.2):** na VM tylko klucz publiczny
+`age`, klucz prywatny przechowywany osobno; miejsce docelowe w innej domenie awarii niż VM, z prawem
+tylko do dopisywania; zadanie kopii zgłasza brak świeżej kopii; test odtworzenia co 120 dni (D16).
+
+### ZN5: Cykl życia sesji i kodów jednorazowych
+
+Utrwalenie sesji (fixation), brak rotacji identyfikatora po logowaniu lub zmianie roli, sesje bez
+limitu czasu, sesje działające po usunięciu domownika lub resecie hasła, zgadywanie kodu resetu
+(A-9, TTL 15 min) albo kodu zapasowego TOTP (A-3). **Wpływ:** przejęcie konta mimo hasła i TOTP.
+**Zabezpieczenia:** nowy identyfikator sesji po logowaniu i zmianie uprawnień, bezwzględny i
+bezczynnościowy TTL, unieważnienie wszystkich sesji przy usunięciu członka, resecie i zmianie hasła
+(A-1, A-8, A-9), kody jednorazowe losowe, w bazie jako hash, z limitem prób (F2.1, F2.3, F2.5).
+
+### ZN6: Enumeracja kont i zaproszeń
+
+Różne odpowiedzi lub czasy odpowiedzi dla istniejącego i nieistniejącego konta, tokenu zaproszenia
+albo kodu resetu. **Wpływ:** atakujący poznaje loginy domowników i ważne tokeny, co ułatwia ZM2 i
+ZM3. **Zabezpieczenia:** jednolity komunikat i kod odpowiedzi przy logowaniu (A-2), weryfikacja hasła
+wykonywana także dla nieistniejącego konta, jednolita odpowiedź dla błędnego i wygasłego tokenu
+(A-6), limity prób (F2.1, F2.4).
+
+### ZN7: Cache i kolejka offline w przeglądarce
+
+Service worker i cache offline (S-2) trzymają dane gospodarstwa na telefonie także po wylogowaniu,
+usunięciu domownika (A-8) czy zmianie konta; kolejka operacji offline może zostać wysłana po
+zalogowaniu na inne konto. **Wpływ:** odczyt danych na cudzym lub zgubionym telefonie, operacje
+trafiające do niewłaściwego gospodarstwa. **Zabezpieczenia (F4.2, F2.6):** wylogowanie czyści cache i
+kolejkę, odpowiedzi `/api` z `Cache-Control: no-store` poza jawnie buforowanym stanem odczytu,
+kolejka powiązana z kontem i gospodarstwem sesji, serwer i tak sprawdza przynależność (B-1).
+
+### ZN8: Kanał web push i kontener egress
+
+Klucz prywatny VAPID pozwala wysyłać powiadomienia do subskrybentów; endpointy subskrypcji też są
+danymi. Od F5.1 API dostaje wąskie wyjście do usług push przez kontener egress (ADR 0002). **Wpływ:**
+fałszywe powiadomienia; przejęta zależność API może wyprowadzać dane przez hosty z allowlisty
+(własna subskrypcja); kontener egress to nowy punkt w sieci. **Zabezpieczenia (F5.1):** klucz VAPID
+tylko w `.env` usługi API (B-9), allowlista wyłącznie hostów push, ograniczony rozmiar i częstotliwość
+wiadomości, treść minimalna (S-4), test egress „usługa push osiągalna, inne hosty nie” (B-8).
+
+### ZN9: Clickjacking
+
+Strona aplikacji osadzona w ramce obcej strony, a użytkownik klika niewidoczne przyciski (np.
+zatwierdzenie zaproszenia, usunięcie zapasów). **Wpływ:** wykonanie akcji w imieniu zalogowanego
+domownika. **Zabezpieczenia (F2.6):** CSP `frame-ancestors 'none'` w nagłówku z `web.conf` (nie
+działa w znaczniku meta) oraz `X-Frame-Options: DENY` dla starszych przeglądarek (B-4).

@@ -66,7 +66,7 @@ const usesAction = (action: string) => (step: Step) => step.uses?.startsWith(`${
 const osvScanner = (step: Step) =>
   step.uses?.startsWith('docker://ghcr.io/google/osv-scanner:') === true;
 
-describe('CI workflow (.github/workflows/ci.yml)', () => {
+describe('[F0.2][B-7] CI workflow (.github/workflows/ci.yml)', () => {
   it('runs on pull requests and on pushes to main', () => {
     expect(workflow.on).toHaveProperty('pull_request');
     expect(workflow.on).toMatchObject({ push: { branches: ['main'] } });
@@ -143,7 +143,7 @@ describe('CI workflow (.github/workflows/ci.yml)', () => {
   });
 });
 
-describe('Renovate policy (renovate.json)', () => {
+describe('[F0.2][B-7] Renovate policy (renovate.json)', () => {
   it('waits at least as long as pnpm minimumReleaseAge (7 days)', () => {
     const minutes = pnpmWorkspace.minimumReleaseAge;
     expect(minutes).toBeGreaterThanOrEqual(7 * 24 * 60);

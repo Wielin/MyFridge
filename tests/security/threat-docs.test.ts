@@ -6,7 +6,13 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
-import { checkThreatDocs, type MatrixInputs } from './helpers/threat-docs.ts';
+import {
+  checkThreatDocs,
+  modelSections,
+  testTitles,
+  type MatrixInputs,
+  type TestFile,
+} from './helpers/threat-docs.ts';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const repoPath = (path: string): string => join(repoRoot, path);
@@ -31,61 +37,113 @@ const EXPECTED_IDS = [
   ...Array.from({ length: 12 }, (_, i) => `ZM${String(i + 1)}`),
 ];
 
-/** All test sources under tests/, for checking that a tag in the matrix is real. */
-function testCorpus(): string {
-  const files: string[] = [];
+const range = (prefix: string, count: number): string[] =>
+  Array.from({ length: count }, (_, i) => `${prefix}${String(i + 1)}`);
+
+/** PLAN phases: the only valid targets of `TODO F<x.y>` (PLAN is not in the repository). */
+const KNOWN_PHASES = new Set([
+  ...range('F0.', 5),
+  ...range('F1.', 3),
+  ...range('F2.', 6),
+  ...range('F3.', 5),
+  ...range('F4.', 3),
+  ...range('F5.', 1),
+  ...range('F6.', 2),
+  ...range('F7.', 6),
+  ...range('F8.', 4),
+  ...range('F10.', 3),
+]);
+
+/** SPEC requirement and decision IDs (SPEC §3, §4). */
+const KNOWN_REQUIREMENTS = new Set([
+  ...range('A-', 11),
+  ...range('Z-', 8),
+  ...range('T-', 4),
+  ...range('R-', 12),
+  ...range('L-', 4),
+  ...range('S-', 4),
+  ...range('D-', 4),
+  ...range('B-', 10),
+  ...range('N-', 5),
+  ...range('D', 19),
+]);
+
+/** Test files under tests/ with the titles of the tests that run. */
+function testFiles(): TestFile[] {
+  const files: TestFile[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (/\.test\.ts$/.test(entry.name)) files.push(path);
+      else if (/\.test\.ts$/.test(entry.name)) {
+        files.push({
+          path: relative(repoRoot, path),
+          titles: testTitles(readFileSync(path, 'utf8')),
+        });
+      }
     }
   };
   walk(repoPath('tests'));
-  // This file pins the rules; a tag must come from a test that checks behaviour.
-  return files
-    .filter((path) => relative(repoRoot, path) !== 'tests/security/threat-docs.test.ts')
-    .map((path) => readFileSync(path, 'utf8'))
-    .join('\n');
+  // This file pins the rules; evidence must come from a test that checks behaviour.
+  return files.filter((file) => file.path !== 'tests/security/threat-docs.test.ts');
 }
 
 const realInputs = (): MatrixInputs => {
-  const corpus = testCorpus();
   const adrs = readdirSync(repoPath('docs/adr'));
   return {
     model: read(MODEL),
     matrix: read(MATRIX),
     expectedIds: EXPECTED_IDS,
-    fileExists: (path) => existsSync(repoPath(path)),
-    inTests: (text) => corpus.includes(text),
+    tests: testFiles(),
     adrExists: (number) => adrs.some((name) => name.startsWith(`${number}-`)),
+    knownPhases: KNOWN_PHASES,
+    knownRequirements: KNOWN_REQUIREMENTS,
   };
 };
 
+/** Body of a `## <name>` section of a markdown document, up to the next `## `. */
+const section = (doc: string, name: string): string =>
+  doc
+    .split(/^(?=## )/m)
+    .find((part) => part.startsWith(`## ${name}`))
+    ?.slice(name.length + 3)
+    .trim() ?? '';
+
 describe('threat docs checker (guard against a matrix that only looks complete)', () => {
+  const describeThreat = (what: string): string =>
+    `${what} **Wpływ:** utrata danych gospodarstwa. **Zabezpieczenia:** opisane w wymaganiach.`;
   const model = [
     '# Model',
     '### K1: Supply chain',
-    'A hijacked npm package runs code in the API container.',
+    describeThreat('A hijacked npm package runs code in the API container during the build.'),
     '### ZM1: IDOR',
-    'One household reads or changes the stock of another household.',
+    describeThreat('One household reads or changes the stock of another household.'),
   ].join('\n');
   const matrix = [
     '| Zagrożenie | Wymagania | Testy / status |',
     '|---|---|---|',
-    '| K1 Supply chain | B-7; B-8; ADR 0002 | [F0.3][B-8]; tests/infra/compose-config.test.ts |',
+    '| K1 Supply chain | B-7; B-8; ADR 0002 | [F0.3][B-8]; tests/tooling/ci-config.test.ts |',
     '| ZM1 IDOR | B-1; B-2 | TODO F1.2 |',
   ].join('\n');
+  const tests: TestFile[] = [
+    { path: 'tests/infra/runtime.docker.test.ts', titles: ['[F0.3][B-8] api has no egress'] },
+    { path: 'tests/tooling/ci-config.test.ts', titles: ['[F0.2][B-7] CI workflow'] },
+    { path: 'tests/infra/check-tls.test.ts', titles: ['[F0.4][B-6] expired certificate'] },
+    { path: 'tests/empty.test.ts', titles: [] },
+  ];
   const base: MatrixInputs = {
     model,
     matrix,
     expectedIds: ['K1', 'ZM1'],
-    fileExists: (path) => path === 'tests/infra/compose-config.test.ts',
-    inTests: (text) => text === '[F0.3][B-8]',
+    tests,
     adrExists: (number) => number === '0002',
+    knownPhases: new Set(['F1.2', 'F2.1']),
+    knownRequirements: new Set(['B-1', 'B-2', 'B-6', 'B-7', 'B-8']),
   };
   const problems = (overrides: Partial<MatrixInputs>): string[] =>
     checkThreatDocs({ ...base, ...overrides });
+  const withK1Evidence = (evidence: string): string =>
+    matrix.replace('[F0.3][B-8]; tests/tooling/ci-config.test.ts', evidence);
 
   it('[F0.5] accepts a consistent model and matrix (positive control)', () => {
     expect(problems({})).toEqual([]);
@@ -109,23 +167,60 @@ describe('threat docs checker (guard against a matrix that only looks complete)'
       'ZM1: more than one row in the matrix',
     );
     expect(
-      problems({ model: `${model}\n### ZM1: again\nA second definition of IDOR here.` }),
+      problems({ model: `${model}\n### ZM1: again\n${describeThreat('A second IDOR entry.')}` }),
     ).toContain('ZM1: defined more than once in the threat model');
   });
 
-  it('[F0.5] rejects TODO without a target phase', () => {
+  it('[F0.5] rejects TODO without a target phase or with a phase PLAN does not have', () => {
     for (const todo of ['TODO', 'TODO later', 'TODO F1', 'todo F1.2 maybe']) {
       const bad = matrix.replace('TODO F1.2', todo);
       expect(problems({ matrix: bad }).join('\n'), todo).toMatch(
         /ZM1: TODO without a target phase/,
       );
     }
+    expect(problems({ matrix: matrix.replace('TODO F1.2', 'TODO F99.9') })).toContain(
+      'ZM1: TODO names an unknown phase: F99.9',
+    );
   });
 
-  it('[F0.5] rejects a test tag no test carries and a test file that does not exist', () => {
-    expect(problems({ inTests: () => false })).toContain('K1: no test is tagged [F0.3][B-8]');
-    expect(problems({ fileExists: () => false })).toContain(
-      'K1: test file does not exist: tests/infra/compose-config.test.ts',
+  it('[F0.5] rejects a tag that no running test carries', () => {
+    expect(problems({ matrix: withK1Evidence('[F0.3][B-7]') })).toContain(
+      'K1: no test is tagged [F0.3][B-7]',
+    );
+  });
+
+  it('[F0.5] does not count a tag left in a comment or on a skipped test', () => {
+    const source = [
+      "// it('[F0.4][B-6] removed test', () => {});",
+      '/* describe("[F0.4][B-9] old block", () => {}); */',
+      "it.skip('[F0.4][B-10] skipped', () => {});",
+      "it.todo('[F0.4][K6] later');",
+      "xit('[F0.4][B-2] disabled', () => {});",
+      "it('[F0.4][B-8] real test', () => {});",
+      'describe(`[F0.4][ADR 0004] template title`, () => {});',
+    ].join('\n');
+    expect(testTitles(source)).toEqual([
+      '[F0.4][B-8] real test',
+      '[F0.4][ADR 0004] template title',
+    ]);
+  });
+
+  it('[F0.5] rejects evidence that does not concern the threat', () => {
+    // A real, tagged test about TLS is no evidence for supply chain.
+    expect(problems({ matrix: withK1Evidence('[F0.4][B-6]') })).toContain(
+      'K1: tag [F0.4][B-6] names neither K1 nor its requirements',
+    );
+    expect(problems({ matrix: withK1Evidence('tests/infra/check-tls.test.ts') })).toContain(
+      'K1: no test in tests/infra/check-tls.test.ts names K1 or its requirements',
+    );
+  });
+
+  it('[F0.5] rejects a path that is not a test file or runs no test', () => {
+    expect(problems({ matrix: withK1Evidence('tests/missing.test.ts') })).toContain(
+      'K1: not a test file: tests/missing.test.ts',
+    );
+    expect(problems({ matrix: withK1Evidence('tests/empty.test.ts') })).toContain(
+      'K1: no test runs in tests/empty.test.ts',
     );
   });
 
@@ -139,27 +234,47 @@ describe('threat docs checker (guard against a matrix that only looks complete)'
     expect(
       problems({ matrix: matrix.replace('TODO F1.2', 'covered somewhere') }).join('\n'),
     ).toMatch(/ZM1: unrecognised evidence/);
-    expect(problems({ matrix: matrix.replace('B-1; B-2', 'B-1; security') })).toContain(
-      'ZM1: unrecognised requirement "security"',
-    );
   });
 
-  it('[F0.5] rejects a reference to an ADR that does not exist', () => {
+  it('[F0.5] rejects requirements SPEC does not define and ADRs that do not exist', () => {
+    expect(problems({ matrix: matrix.replace('B-1; B-2', 'B-1; security') })).toContain(
+      'ZM1: unknown requirement "security"',
+    );
+    expect(problems({ matrix: matrix.replace('B-1; B-2', 'B-1; B-99') })).toContain(
+      'ZM1: unknown requirement "B-99"',
+    );
     expect(problems({ adrExists: () => false })).toContain('K1: ADR 0002 does not exist');
   });
 
-  it('[F0.5] accepts "poza zakresem" and "akceptacja" only with a reason', () => {
+  it('[F0.5] accepts "poza zakresem" and "akceptacja" only with a reason of 10+ characters', () => {
     const ok = matrix.replace('TODO F1.2', 'poza zakresem: SPEC §2 wycina Web Share Target');
     expect(problems({ matrix: ok })).toEqual([]);
     const accepted = matrix.replace('TODO F1.2', 'akceptacja: świadomy kompromis (K7)');
     expect(problems({ matrix: accepted })).toEqual([]);
-    const bare = matrix.replace('TODO F1.2', 'akceptacja:');
-    expect(problems({ matrix: bare }).join('\n')).toMatch(/needs a reason/);
+    for (const reason of ['akceptacja:', 'akceptacja: 123456789', 'poza zakresem: za mało']) {
+      const bad = matrix.replace('TODO F1.2', reason);
+      expect(problems({ matrix: bad }).join('\n'), reason).toMatch(/needs a reason/);
+    }
   });
 
-  it('[F0.5] reports a threat with an empty description', () => {
-    expect(problems({ model: model.replace(/^A hijacked.*$/m, '') })).toContain(
-      'K1: empty description in the threat model',
+  it('[F0.5] rejects a threat description that is too short or lacks impact and safeguards', () => {
+    const k1 = /^A hijacked.*$/m;
+    expect(problems({ model: model.replace(k1, 'x'.repeat(40)) })).toContain(
+      'K1: description shorter than 15 words',
+    );
+    const noImpact = describeThreat('A hijacked npm package runs code in the build.').replace(
+      'Wpływ:',
+      'Skutek:',
+    );
+    expect(problems({ model: model.replace(k1, noImpact) })).toContain(
+      'K1: description has no "Wpływ:"',
+    );
+    const noSafeguards = describeThreat('A hijacked npm package runs code in the build.').replace(
+      'Zabezpieczenia:',
+      'Ochrona:',
+    );
+    expect(problems({ model: model.replace(k1, noSafeguards) })).toContain(
+      'K1: description has no "Zabezpieczenia"',
     );
   });
 });
@@ -174,42 +289,57 @@ describe('threat model and matrix (DoD item 3)', () => {
     expect(checkThreatDocs(realInputs())).toEqual([]);
   });
 
-  it('[F0.5][ADR 0004] the model covers the external TLS reverse proxy as a trusted element', () => {
+  it('[F0.5][ADR 0004] ZN1 covers the external TLS reverse proxy as a trusted element', () => {
     // ADR 0004 moves TLS out of the stack; the proxy sees session cookies (residual risk).
-    expect(read(MODEL)).toMatch(/reverse proxy/i);
-    expect(read(MODEL)).toMatch(/ADR 0004/);
+    const zn1 = modelSections(read(MODEL)).get('ZN1') ?? '';
+    expect(zn1).toMatch(/reverse proxy/i);
+    expect(zn1).toMatch(/ADR 0004/);
+    expect(zn1).toMatch(/ciasteczk/i);
+    expect(read(MATRIX)).toMatch(/^\|\s*ZN1\b/m);
   });
 });
 
 describe('ADR 0001: stack (SPEC D1-D3)', () => {
-  it('[F0.5][D1][D2][D3] exists with status, context, decision and consequences', () => {
+  it('[F0.5][D1][D2][D3] has a status and non-empty context, decision and consequences', () => {
     const adr = read(ADR_STACK);
     expect(adr).toMatch(/^# ADR 0001:/m);
     expect(adr).toMatch(/^- Status: \S+/m);
-    for (const section of ['Kontekst', 'Decyzja', 'Konsekwencje']) {
-      expect(adr, section).toMatch(new RegExp(`^## ${section}`, 'm'));
+    for (const name of ['Kontekst', 'Decyzja', 'Konsekwencje']) {
+      expect(section(adr, name).split(/\s+/).length, name).toBeGreaterThanOrEqual(30);
     }
   });
 
-  it('[F0.5][D1][D2][D3] names the decisions and the chosen stack', () => {
-    const adr = read(ADR_STACK);
-    for (const id of ['D1', 'D2', 'D3']) expect(adr, id).toMatch(new RegExp(`\\b${id}\\b`));
+  it('[F0.5][D1][D2][D3] the decision names D1-D3 and the chosen stack', () => {
+    const decision = section(read(ADR_STACK), 'Decyzja');
+    for (const id of ['D1', 'D2', 'D3']) expect(decision, id).toMatch(new RegExp(`\\b${id}\\b`));
     for (const tech of ['Fastify', 'Zod', 'Drizzle', 'PostgreSQL 16', 'SvelteKit', 'pnpm']) {
-      expect(adr, tech).toContain(tech);
+      expect(decision, tech).toContain(tech);
     }
   });
 });
 
 describe('dependency policy (SPEC B-7)', () => {
-  const workspace = (): { minimumReleaseAge?: number } =>
-    parse(read('pnpm-workspace.yaml')) as { minimumReleaseAge?: number };
+  const workspace = (): Record<string, unknown> =>
+    parse(read('pnpm-workspace.yaml')) as Record<string, unknown>;
 
-  it('[F0.5][B-7] exists and names every supply-chain control the repository enforces', () => {
+  it('[F0.5][B-7] describes every setting of pnpm-workspace.yaml', () => {
+    const policy = read(DEPENDENCY_POLICY);
+    const settings = Object.keys(workspace()).filter((key) => key !== 'packages');
+    expect(settings.length).toBeGreaterThan(0);
+    for (const key of settings) expect(policy, key).toContain(`\`${key}\``);
+  });
+
+  it('[F0.5][B-7] the settings it promises are switched on in pnpm-workspace.yaml', () => {
+    const settings = workspace();
+    expect(settings.saveExact).toBe(true);
+    expect(settings.strictDepBuilds).toBe(true);
+    expect(settings.blockExoticSubdeps).toBe(true);
+    expect(settings.trustPolicy).toBe('no-downgrade');
+  });
+
+  it('[F0.5][B-7] names the lockfile, CI and update controls', () => {
     const policy = read(DEPENDENCY_POLICY);
     for (const control of [
-      'minimumReleaseAge',
-      'allowBuilds',
-      'saveExact',
       '--frozen-lockfile',
       'Renovate',
       'OSV-Scanner',
@@ -225,10 +355,14 @@ describe('dependency policy (SPEC B-7)', () => {
     expect(read(DEPENDENCY_POLICY)).toMatch(/uzasadni\w*[^\n]*\bPR\b|\bPR\b[^\n]*uzasadni\w*/i);
   });
 
-  it('[F0.5][B-7] states the same release delay as pnpm-workspace.yaml', () => {
+  it('[F0.5][B-7] states the release delay of pnpm-workspace.yaml where minimumReleaseAge is described', () => {
     const minutes = workspace().minimumReleaseAge;
-    expect(minutes).toBeGreaterThan(0);
-    const days = String((minutes ?? 0) / 1440);
-    expect(read(DEPENDENCY_POLICY)).toMatch(new RegExp(`\\b${days} dni\\b`));
+    expect(typeof minutes).toBe('number');
+    const days = String(Number(minutes) / 1440);
+    const line = read(DEPENDENCY_POLICY)
+      .split('\n')
+      .find((text) => text.includes('`minimumReleaseAge`'));
+    expect(line).toMatch(new RegExp(`\\b${days} dni\\b`));
+    expect(line).toContain(String(minutes));
   });
 });

@@ -24,7 +24,7 @@ function ruleIds(result: ESLint.LintResult): (string | null)[] {
 }
 
 describe('eslint security rules', () => {
-  it('rejects {@html} in Svelte components', async () => {
+  it('[F0.1][B-4] rejects {@html} in Svelte components', async () => {
     const result = await lint('at-html.svelte');
     expect(ruleIds(result)).toContain('svelte/no-at-html-tags');
     expect(result.errorCount).toBeGreaterThan(0);
