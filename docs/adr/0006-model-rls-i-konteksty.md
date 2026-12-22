@@ -54,8 +54,11 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
 8. **Jedyny punkt dostępu egzekwuje linter** (`eslint.config.js`): poza `apps/api/src/db`, w
    `apps/**` i `packages/**`, nie da się zaimportować sterownika (statycznie, dynamicznie ani przez
    reeksport, także przez `require` i `createRequire`), użyć `sql.raw` (również jako
-   `sql['raw']` lub przez destrukturyzację), wywołać `execute` na transakcji ani zapisać tekstu
-   z `set_config` lub nazwą ustawienia `app.*`. Moduł bazy nie eksportuje klienta.
+   `sql['raw']` lub przez destrukturyzację), wywołać `execute` na transakcji (także jako
+   `tx['execute']`), sięgnąć do `tx._` ani zapisać tekstu z `set_config` lub nazwą ustawienia
+   `app.*`, niezależnie od wielkości liter. `sql` nie może zmienić nazwy (alias, kopia, import
+   przestrzeni nazw `drizzle-orm`), a dynamiczny import musi mieć nazwę modułu wpisaną wprost,
+   bo inaczej reguły by ich nie rozpoznały. Moduł bazy nie eksportuje klienta.
 
 ## Rozważone alternatywy
 
@@ -79,7 +82,8 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
 - RLS chroni przed błędem logiki, nie przed wstrzyknięciem SQL: każda rola może wywołać
   `set_config`. Pierwszą linią obrony są zapytania parametryzowane (Drizzle, postgres.js).
 - `UPDATE` i `DELETE` bez `WHERE` podlegają tylko politykom `UPDATE`/`DELETE` (bez polityki
-  `SELECT`), więc te polityki muszą być szczelne same; testy sprawdzają to dla sesji.
+  `SELECT`), więc te polityki muszą być szczelne same; testy sprawdzają to dla
+  każdej tabeli z politykami `UPDATE` lub `DELETE` dla `myfridge_app`.
 - Odmowa w środku transakcji przerywa całą jednostkę pracy; API traktuje ją jako błąd całej
   operacji. `INSERT ... RETURNING` wymaga, żeby nowy wiersz był widoczny w tym samym kontekście.
 - Admin widzi hashe tokenów sesji członków swojego gospodarstwa (potrzebne do A-8); hash nie

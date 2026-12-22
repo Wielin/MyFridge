@@ -11,6 +11,7 @@ import { getTableConfig, PgTable } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDatabase, type Database } from '../../../apps/api/src/db/context.ts';
 import { migrate, MIGRATIONS_DIR } from '../../../apps/api/src/db/migrate.ts';
+import { bootstrapRoles } from '../../../apps/api/src/db/roles.ts';
 import * as schema from '../../../apps/api/src/db/schema.ts';
 import { auditEvents, sessions } from '../../../apps/api/src/db/schema.ts';
 import { createTestDatabase, errorOf, useTestDatabase, type TestDatabase } from '../helpers/db.ts';
@@ -538,5 +539,51 @@ describe('[F1.1] schema rules', () => {
     expect(Object.keys(columnsFromDrizzle).sort()).toEqual(TABLES);
     expect(columnsFromDrizzle).toEqual(columnsFromDatabase);
     expect(keysFromDrizzle.sort()).toEqual(keysFromDatabase.sort());
+  });
+});
+
+describe('[F1.1][B-2] role bootstrap corrects drift', () => {
+  // Own database and last in the file: roles are cluster-wide and the bootstrap resets passwords.
+  const getDb = useTestDatabase((created) => migrate(created.owner));
+
+  /** Roles myfridge_app is a direct member of; it must have none, elevated or not. */
+  const grantedToApp = async (db: TestDatabase): Promise<string[]> =>
+    (
+      await db.admin<{ granted: string }[]>`
+        select g.rolname as granted from pg_auth_members m
+        join pg_roles g on g.oid = m.roleid
+        join pg_roles r on r.oid = m.member
+        where r.rolname = 'myfridge_app' order by g.rolname`
+    ).map((row) => row.granted);
+
+  it('[F1.1][B-2] a second run removes elevated attributes and granted roles', async () => {
+    const db = getDb();
+    expect(await grantedToApp(db)).toEqual([]);
+    const restore = (): Promise<void> =>
+      bootstrapRoles(db.admin, db.name, {
+        owner: randomBytes(18).toString('base64url'),
+        app: randomBytes(18).toString('base64url'),
+      });
+    try {
+      await db.admin`alter role myfridge_app superuser bypassrls createdb createrole replication`;
+      await db.admin`alter role myfridge_owner superuser bypassrls`;
+      await db.admin`grant myfridge_owner, pg_read_server_files to myfridge_app`;
+      expect(await roleProblems(db.admin, 'myfridge_app')).toContain(
+        'myfridge_app has rolbypassrls',
+      );
+      expect(await grantedToApp(db)).toEqual(['myfridge_owner', 'pg_read_server_files']);
+
+      await restore();
+      expect(await roleProblems(db.admin, 'myfridge_app')).toEqual([]);
+      expect(await grantedToApp(db)).toEqual([]);
+      const [owner] = await db.admin<{ rolsuper: boolean; rolbypassrls: boolean }[]>`
+        select rolsuper, rolbypassrls from pg_roles where rolname = 'myfridge_owner'`;
+      expect(owner).toEqual({ rolsuper: false, rolbypassrls: false });
+    } finally {
+      // Later test files share the cluster: never leave the drift behind.
+      await db.admin`revoke myfridge_owner, pg_read_server_files from myfridge_app`;
+      await db.admin`alter role myfridge_app nosuperuser nobypassrls nocreatedb nocreaterole noreplication`;
+      await db.admin`alter role myfridge_owner nosuperuser nobypassrls`;
+    }
   });
 });

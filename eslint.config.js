@@ -27,9 +27,9 @@ const DB_DRIVERS = [
 ];
 const DB_DRIVER_REGEX =
   '/^(postgres|pg|pg-promise|kysely|slonik|@electric-sql\\/pglite|@neondatabase\\/serverless|@vercel\\/postgres|drizzle-orm\\/(postgres-js|node-postgres|pglite))(\\/|$)/';
-/** set_config and the RLS context settings written by apps/api/src/db/context.ts. */
+/** set_config and the RLS context settings of apps/api/src/db/context.ts (SQL ignores case). */
 const DB_CONTEXT_REGEX =
-  '/set_config|app\\.(household_id|household_role|user_id|login_username|session_token_hash)/';
+  '/set_config|app\\.(household_id|household_role|user_id|login_username|session_token_hash)/i';
 const DB_ONLY_THROUGH_CONTEXT =
   'Database access only through apps/api/src/db (withHousehold and the other context helpers, SPEC B-2, ADR 0006).';
 
@@ -97,7 +97,26 @@ export default defineConfig(
           message: DB_ONLY_THROUGH_CONTEXT,
         },
         {
-          selector: "CallExpression[callee.object.name='sql'][callee.property.name='raw']",
+          // import(`postgres`), import(name): the module cannot be checked.
+          selector: "ImportExpression[source.type!='Literal']",
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        // `sql` keeps its name, so the selectors below can recognise it.
+        {
+          selector: "ImportSpecifier[imported.name='sql'][local.name!='sql']",
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          selector: "ExportSpecifier[local.name='sql'][exported.name!='sql']",
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          selector: 'ImportDeclaration[source.value=/^drizzle-orm/] > ImportNamespaceSpecifier',
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          // Any object: orm.sql.raw(...) too. String.raw is a template tag, not a call.
+          selector: "CallExpression[callee.property.name='raw']",
           message: DB_ONLY_THROUGH_CONTEXT,
         },
         {
@@ -106,13 +125,28 @@ export default defineConfig(
           message: DB_ONLY_THROUGH_CONTEXT,
         },
         {
-          // const { raw } = sql
-          selector: "VariableDeclarator[id.type='ObjectPattern'][init.name='sql']",
+          // const { raw } = sql, const copy = sql
+          selector: "VariableDeclarator[init.name='sql']",
           message: DB_ONLY_THROUGH_CONTEXT,
         },
         {
           // tx.execute runs arbitrary SQL in the context transaction, e.g. set_config.
           selector: "MemberExpression[property.name='execute']",
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          // tx['execute']
+          selector: "MemberExpression[property.value='execute']",
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          // const { execute } = tx
+          selector: "ObjectPattern > Property[key.name='execute']",
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          // tx._ holds Drizzle internals, including the raw session.
+          selector: "MemberExpression[property.name='_']",
           message: DB_ONLY_THROUGH_CONTEXT,
         },
         {

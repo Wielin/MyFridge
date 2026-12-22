@@ -68,6 +68,43 @@ describe('eslint security rules', () => {
     ]);
   });
 
+  it('[F1.2][B-2] rejects the same escapes under another name, spelling or letter case', async () => {
+    const result = await lint('apps/api/src/routes/aliases.ts');
+    expect(flaggedLines(result, ['no-restricted-imports', 'no-restricted-syntax'])).toEqual([
+      3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+    ]);
+  });
+
+  // The fixtures have their own globs in eslint.config.js, so they alone do not show that the
+  // rules cover production code. Paths only: the files do not have to exist.
+  const DB_RULES = ['no-restricted-imports', 'no-restricted-syntax'] as const;
+  const dbRules = async (path: string): Promise<unknown[]> => {
+    const config = (await eslint.calculateConfigForFile(`${repoRoot}${path}`)) as {
+      rules?: Record<string, unknown>;
+    };
+    return DB_RULES.map((rule) => config.rules?.[rule]);
+  };
+
+  it.each([
+    'apps/api/src/index.ts',
+    'apps/api/src/routes/households.ts',
+    'apps/api/src/database.ts',
+    'apps/web/src/lib/api.ts',
+    'apps/web/src/routes/+page.svelte',
+    'apps/web/src/service-worker.js',
+    'packages/schemas/src/index.ts',
+  ])('[F1.2][B-2] production file %s has the same database rules as the fixtures', async (path) => {
+    const proven = await dbRules('tests/tooling/fixtures/apps/api/src/routes/aliases.ts');
+    for (const rule of proven) expect(rule).toEqual(expect.arrayContaining([2]));
+    expect(await dbRules(path)).toEqual(proven);
+    // `pnpm lint` really visits it.
+    expect(await new ESLint({ cwd: repoRoot }).isPathIgnored(`${repoRoot}${path}`)).toBe(false);
+  });
+
+  it('[F1.2][B-2] only apps/api/src/db is exempt from the database rules', async () => {
+    expect(await dbRules('apps/api/src/db/context.ts')).toEqual([undefined, undefined]);
+  });
+
   it('[F1.2][B-2] rejects a database driver in shared packages', async () => {
     const result = await lint('packages/example/src/direct.ts');
     expect(flaggedLines(result, ['no-restricted-imports'])).toEqual([2]);

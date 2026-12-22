@@ -2,9 +2,9 @@
 // part). Every query here runs as myfridge_app (or myfridge_owner where stated), through the same
 // context helpers the API uses; the superuser only seeds data and reads catalogs.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import postgres from 'postgres';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDatabase, type Database, type Tx } from '../../../apps/api/src/db/context.ts';
 import { migrate } from '../../../apps/api/src/db/migrate.ts';
 import {
@@ -314,17 +314,28 @@ describe('[F1.2][K2] context lives only inside one transaction', () => {
   });
 
   it('[F1.2][B-2] context helpers reject malformed identifiers before any query', async () => {
-    const app = createDatabase(db.app);
+    // A closed pool: whatever reaches the database fails with CONNECTION_ENDED, so the helper's
+    // own message proves that no query was attempted.
+    const closed = postgres(db.urls.app, { max: 1, onnotice: () => undefined });
+    await closed.end();
+    const app = createDatabase(closed);
     const noop = (): Promise<null> => Promise.resolve(null);
-    expect(await errorOf(app.withHousehold('not-a-uuid', a.admin.id, noop))).toMatch(/uuid/i);
-    expect(
-      await errorOf(app.withHousehold(a.household.id, "'; drop table users; --", noop)),
-    ).toMatch(/uuid/i);
-    expect(await errorOf(app.withUser('', noop))).toMatch(/uuid/i);
-    for (const bad of ['Ala Kot', 'Ala', 'ab', 'a'.repeat(33), '.ala', "ala'--"]) {
-      expect(await errorOf(app.withLogin(bad, noop)), bad).toMatch(/username/i);
+    expect(await errorOf(app.withUser(a.admin.id, noop))).toMatch(/CONNECTION_ENDED/);
+
+    for (const bad of ['not-a-uuid', '', "'; drop table users; --", `${a.household.id}0`]) {
+      expect(await errorOf(app.withHousehold(bad, a.admin.id, noop)), bad).toBe(
+        'householdId must be a UUID',
+      );
+      expect(await errorOf(app.withHousehold(a.household.id, bad, noop)), bad).toBe(
+        'userId must be a UUID',
+      );
+      expect(await errorOf(app.withNewHousehold(bad, noop)), bad).toBe('userId must be a UUID');
+      expect(await errorOf(app.withUser(bad, noop)), bad).toBe('userId must be a UUID');
     }
-    expect(await errorOf(app.withSession(randomBytes(16), noop))).toMatch(/32 bytes/);
+    for (const bad of ['Ala Kot', 'Ala', 'ab', 'a'.repeat(33), '.ala', "ala'--"]) {
+      expect(await errorOf(app.withLogin(bad, noop)), bad).toBe('invalid username');
+    }
+    expect(await errorOf(app.withSession(randomBytes(16), noop))).toMatch(/must be 32 bytes/);
   });
 });
 
@@ -857,5 +868,177 @@ describe('[F1.2][A-7] membership is verified and roles are enforced in the datab
         eventType: 'stock.consumed',
       }),
     );
+  });
+});
+
+describe('[F1.2][B-2] UPDATE and DELETE policies hold on their own', () => {
+  // A statement without WHERE is not covered by the SELECT policy (ADR 0006), so a loose UPDATE
+  // or DELETE policy shows only here: a WHERE on foreign rows would hide the mistake. Results are
+  // read back as the superuser. Every test seeds its own households.
+  const getDb = useTestDatabase((created) => migrate(created.owner));
+  let db: TestDatabase;
+  let app: Database;
+  let a: HouseholdFixture;
+  let b: HouseholdFixture;
+  beforeAll(() => {
+    db = getDb();
+    app = createDatabase(db.app);
+  });
+  beforeEach(async () => {
+    ({ a, b } = await twoHouseholds(db.admin));
+  });
+
+  const inA = <T>(who: 'admin' | 'member', fn: (tx: Tx) => Promise<T>): Promise<T> =>
+    app.withHousehold(a.household.id, a[who].id, fn);
+
+  /** Everything the statements below could damage, as sorted "key=value" lines. */
+  const snapshot = async (): Promise<Record<string, string[]>> => {
+    const lines = async (query: Promise<{ line: string }[]>): Promise<string[]> =>
+      (await query).map((row) => row.line).sort();
+    return {
+      households: await lines(
+        db.admin<{ line: string }[]>`select id || '=' || name as line from households`,
+      ),
+      memberships: await lines(
+        db.admin<{ line: string }[]>`
+          select household_id || '/' || user_id || '=' || role as line from memberships`,
+      ),
+      users: await lines(
+        db.admin<{ line: string }[]>`select id || '=' || display_name as line from users`,
+      ),
+      credentials: await lines(
+        db.admin<{ line: string }[]>`
+          select user_id || '=' || password_hash as line from user_credentials`,
+      ),
+      sessions: await lines(
+        db.admin<{ line: string }[]>`
+          select encode(token_hash, 'hex') || '/' || user_id || '=' || expires_at as line
+          from sessions`,
+      ),
+    };
+  };
+  const without = (lines: string[] | undefined, part: string): string[] =>
+    (lines ?? []).filter((line) => !line.includes(part));
+
+  it('[F1.2][A-7] changing roles without WHERE changes only the current household, and only for an admin', async () => {
+    const before = await snapshot();
+    await inA('member', (tx) => tx.update(memberships).set({ role: 'admin' }));
+    expect(await snapshot()).toEqual(before);
+
+    await inA('admin', (tx) => tx.update(memberships).set({ role: 'admin' }));
+    const after = await snapshot();
+    expect(after.memberships).toContain(`${a.household.id}/${a.member.id}=admin`);
+    expect(without(after.memberships, a.household.id)).toEqual(
+      without(before.memberships, a.household.id),
+    );
+  });
+
+  it('[F1.2][A-8] removing members without WHERE: a member removes only themselves, an admin only the current household', async () => {
+    const before = await snapshot();
+    await inA('member', (tx) => tx.delete(memberships));
+    expect((await snapshot()).memberships).toEqual(
+      without(before.memberships, `${a.household.id}/${a.member.id}`),
+    );
+
+    await inA('admin', (tx) => tx.delete(memberships));
+    expect((await snapshot()).memberships).toEqual(without(before.memberships, a.household.id));
+  });
+
+  it('[F1.2][A-7] renaming or deleting households without WHERE touches only the current one, and only for an admin', async () => {
+    const before = await snapshot();
+    await inA('member', (tx) => tx.update(households).set({ name: 'Przejęty' }));
+    await inA('member', (tx) => tx.delete(households));
+    expect(await snapshot()).toEqual(before);
+
+    await inA('admin', (tx) => tx.update(households).set({ name: 'Nowa nazwa' }));
+    const renamed = await snapshot();
+    expect(renamed.households).toContain(`${a.household.id}=Nowa nazwa`);
+    expect(without(renamed.households, a.household.id)).toEqual(
+      without(before.households, a.household.id),
+    );
+
+    await inA('admin', (tx) => tx.delete(households));
+    const deleted = await snapshot();
+    expect(deleted.households).toEqual(without(before.households, a.household.id));
+    expect(deleted.memberships).toEqual(without(before.memberships, a.household.id));
+  });
+
+  it('[F1.2][A-1] changing or deleting password hashes without WHERE touches only the own one, also for an admin', async () => {
+    const before = await snapshot();
+    await inA('admin', (tx) => tx.update(userCredentials).set({ passwordHash: 'new-hash' }));
+    const changed = await snapshot();
+    expect(changed.credentials).toContain(`${a.admin.id}=new-hash`);
+    expect(without(changed.credentials, a.admin.id)).toEqual(
+      without(before.credentials, a.admin.id),
+    );
+
+    await inA('admin', (tx) => tx.delete(userCredentials));
+    expect((await snapshot()).credentials).toEqual(without(before.credentials, a.admin.id));
+  });
+
+  it('[F1.2][A-11] changing or deleting accounts without WHERE touches only the own one, also for an admin', async () => {
+    const before = await snapshot();
+    await inA('admin', (tx) => tx.update(users).set({ displayName: 'Nowa nazwa' }));
+    const changed = await snapshot();
+    expect(changed.users).toContain(`${a.admin.id}=Nowa nazwa`);
+    expect(without(changed.users, a.admin.id)).toEqual(without(before.users, a.admin.id));
+
+    await inA('admin', (tx) => tx.delete(users));
+    expect((await snapshot()).users).toEqual(without(before.users, a.admin.id));
+  });
+
+  it('[F1.2][A-8] an admin without WHERE extends only own sessions and signs out only members of the current household', async () => {
+    const before = await snapshot();
+    await inA('admin', (tx) =>
+      tx.update(sessions).set({ expiresAt: new Date('2099-01-01T00:00:00Z') }),
+    );
+    const extended = await snapshot();
+    expect(extended.sessions).not.toEqual(before.sessions);
+    expect(without(extended.sessions, a.admin.id)).toEqual(without(before.sessions, a.admin.id));
+
+    await inA('admin', (tx) => tx.delete(sessions));
+    expect((await snapshot()).sessions).toEqual(
+      without(without(before.sessions, a.admin.id), a.member.id),
+    );
+  });
+
+  it('[F1.2][A-7] an admin of A who is a plain member of B has no admin rights in B from the context of A', async () => {
+    // Own membership and household B are visible here, so WHERE does not protect B.
+    await db.admin`insert into memberships (household_id, user_id, role)
+                   values (${b.household.id}, ${a.admin.id}, 'member')`;
+    const before = await snapshot();
+    const visible = await inA('admin', (tx) =>
+      tx.select({ id: households.id }).from(households).where(eq(households.id, b.household.id)),
+    );
+    expect(visible).toEqual([{ id: b.household.id }]);
+
+    const inB = and(
+      eq(memberships.householdId, b.household.id),
+      eq(memberships.userId, a.admin.id),
+    );
+    await inA('admin', (tx) => tx.update(memberships).set({ role: 'admin' }).where(inB));
+    await inA('admin', (tx) => tx.delete(memberships).where(inB));
+    await inA('admin', (tx) =>
+      tx.update(households).set({ name: 'Przejęty' }).where(eq(households.id, b.household.id)),
+    );
+    await inA('admin', (tx) => tx.delete(households).where(eq(households.id, b.household.id)));
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('[F1.2][A-1] nobody creates a session for another member of the same household', async () => {
+    const before = await snapshot();
+    const forge = (who: 'admin' | 'member', victim: string): Promise<string> =>
+      errorOf(
+        inA(who, (tx) =>
+          tx.insert(sessions).values({
+            tokenHash: randomBytes(32),
+            userId: victim,
+            expiresAt: new Date(Date.now() + 86_400_000),
+          }),
+        ),
+      );
+    expect(await forge('member', a.admin.id)).toMatch(/row-level security/);
+    expect(await forge('admin', a.member.id)).toMatch(/row-level security/);
+    expect(await snapshot()).toEqual(before);
   });
 });
