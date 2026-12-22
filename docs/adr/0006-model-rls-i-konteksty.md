@@ -1,0 +1,103 @@
+# ADR 0006: Model RLS i konteksty dostępu do bazy
+
+- Status: przyjęta
+- Data: 2026-12-20
+- Faza: F1.2
+- Wymagania: B-1, B-2, K2, A-1, A-5, A-7, A-8, A-11, D-4
+
+## Kontekst
+
+SPEC B-2 wymaga RLS na każdej tabeli z `household_id` i kontekstu ustawianego wyłącznie w
+transakcji (`set_config(..., true)`), bo pula połączeń przenosi ustawienia sesyjne między
+żądaniami (K2). Tabele `users` i `sessions` nie mają `household_id`, a trzymają loginy i dane
+logowania. Logowanie i odczyt sesji dzieją się, zanim wiadomo, kim jest użytkownik i w którym
+jest gospodarstwie. Aplikacja nie przechowuje adresów e-mail; logowanie to login i hasło (SPEC
+A-1, A-6, zmiana z 2026-12-20). RLS ma być drugą warstwą: błąd w API (np. identyfikator
+gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych danych.
+
+## Decyzja
+
+1. **RLS włączone i wymuszone (`FORCE`) na każdej tabeli aplikacji**, także na `users`,
+   `user_credentials` i `sessions`. Rola właściciela też podlega politykom i bez kontekstu widzi
+   0 wierszy; jedyny wyjątek to odczyt i usuwanie wpisów audytu starszych niż 90 dni (D-4, F6.1).
+   Polityki są przypisane do konkretnych ról (`to myfridge_app`).
+2. **Pięć kontekstów, jeden moduł** (`apps/api/src/db/context.ts`), każdy to jedna transakcja z
+   ustawieniami lokalnymi:
+
+   | Kontekst                         | Ustawienia                                                  | Widać i wolno                                                                                        |
+   | -------------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+   | `withHousehold(household, user)` | `app.household_id`, `app.user_id`, `app.household_role`     | dane gospodarstwa, jego członkowie i ich konta (bez hashy haseł), własne sesje; admin więcej (pkt 3) |
+   | `withNewHousehold(user)`         | nowy losowy `app.household_id`, rola `admin`, `app.user_id` | utworzenie gospodarstwa i własnego członkostwa admina (A-5)                                          |
+   | `withUser(user)`                 | `app.user_id`                                               | własne konto, własne członkostwa i ich gospodarstwa (wybór gospodarstwa), bez zmian członkostw       |
+   | `withLogin(username)`            | `app.login_username`                                        | dokładnie jedno konto o tym loginie i jego hash (sprawdzenie hasła, rejestracja)                     |
+   | `withSession(tokenHash)`         | `app.session_token_hash` (SHA-256)                          | dokładnie jedna sesja o tym hashu (odczyt, przedłużenie, wylogowanie)                                |
+
+3. **Członkostwo i rola są sprawdzane w bazie.** `withHousehold` w tej samej transakcji czyta
+   członkostwo pary (gospodarstwo, użytkownik); brak wiersza kończy się `NotAMemberError` przed
+   jakąkolwiek pracą. Dopiero potem ustawia `app.household_role` z odczytanej roli. Polityki
+   pozwalają tylko adminowi dodawać i zmieniać członkostwa, zmieniać nazwę i usuwać gospodarstwo
+   oraz widzieć i usuwać sesje członków (A-8). Domownik może usunąć tylko własne członkostwo
+   (wyjście z gospodarstwa). Reguła ostatniego admina (A-7) zostaje w API. Inne osoby można
+   dopisać tylko do gospodarstwa istniejącego przed bieżącą transakcją, więc rola admina z
+   `withNewHousehold` obejmuje wyłącznie członkostwo twórcy.
+4. **Hashe haseł w osobnej tabeli `user_credentials`**, widocznej tylko dla właściciela konta i
+   kontekstu logowania tego konta. RLS działa na wierszach, nie na kolumnach, więc wspólna tabela
+   pokazałaby domownikom nawzajem swoje hashe.
+5. **Konta zmienia tylko ich właściciel** (`users`, `user_credentials`: `UPDATE` i `DELETE` tylko
+   dla `app.user_id`).
+6. **Audyt:** aplikacja zapisuje zdarzenia swojego gospodarstwa albo bez gospodarstwa (np.
+   nieudane logowanie), nigdy z cudzym `actor_user_id`; czyta tylko zdarzenia swojego
+   gospodarstwa. Zdarzenia bez gospodarstwa zapisuje się bez `RETURNING`.
+7. **Identyfikatory są sprawdzane przed pierwszym zapytaniem** (UUID, reguła loginu, 32 bajty
+   hashu). Wartości kontekstu odczytują funkcje SQL `app_*()` (bez `SECURITY DEFINER`, ze stałym
+   `search_path`); pusty lub brakujący kontekst daje `NULL`, więc żaden wiersz nie pasuje.
+8. **Jedyny punkt dostępu egzekwuje linter** (`eslint.config.js`): poza `apps/api/src/db`, w
+   `apps/**` i `packages/**`, nie da się zaimportować sterownika (statycznie, dynamicznie ani przez
+   reeksport, także przez `require` i `createRequire`), użyć `sql.raw` (również jako
+   `sql['raw']` lub przez destrukturyzację), wywołać `execute` na transakcji ani zapisać tekstu
+   z `set_config` lub nazwą ustawienia `app.*`. Moduł bazy nie eksportuje klienta.
+
+## Rozważone alternatywy
+
+- **`users` i `sessions` bez RLS, ochrona tylko w API:** prościej, ale jeden błąd w zapytaniu
+  ujawniłby loginy i hashe innego gospodarstwa. Odrzucone (decyzja właściciela).
+- **Zaufanie do pary (gospodarstwo, użytkownik) podanej przez API:** RLS nie chroniłoby przed
+  najgroźniejszym błędem API, czyli identyfikatorem gospodarstwa z żądania. Odrzucone po
+  przeglądzie bezpieczeństwa F1.2.
+- **Sprawdzanie członkostwa w samych politykach:** polityka `memberships` odwołująca się do
+  `memberships` kończy się rekursją; funkcja `SECURITY DEFINER` wymagałaby roli z `BYPASSRLS` albo
+  wyłączenia `FORCE`. Odrzucone na rzecz odczytu w helperze i roli w ustawieniu lokalnym.
+- **Osobna tabela zdarzeń uwierzytelniania bez RLS:** dwie tabele audytu do retencji i eksportu.
+  Odrzucone.
+- **Test architektury skanujący importy zamiast reguły lintera:** dubluje ESLint, który już
+  działa w CI i w edytorze. Odrzucone; regułę pilnują fikstury w `tests/tooling/fixtures`.
+
+## Konsekwencje
+
+- Każde zapytanie aplikacji wymaga wyboru kontekstu; zapytanie bez niego zwraca 0 wierszy
+  zamiast cudzych danych (fail closed).
+- RLS chroni przed błędem logiki, nie przed wstrzyknięciem SQL: każda rola może wywołać
+  `set_config`. Pierwszą linią obrony są zapytania parametryzowane (Drizzle, postgres.js).
+- `UPDATE` i `DELETE` bez `WHERE` podlegają tylko politykom `UPDATE`/`DELETE` (bez polityki
+  `SELECT`), więc te polityki muszą być szczelne same; testy sprawdzają to dla sesji.
+- Odmowa w środku transakcji przerywa całą jednostkę pracy; API traktuje ją jako błąd całej
+  operacji. `INSERT ... RETURNING` wymaga, żeby nowy wiersz był widoczny w tym samym kontekście.
+- Admin widzi hashe tokenów sesji członków swojego gospodarstwa (potrzebne do A-8); hash nie
+  pozwala się zalogować. Jeśli ktoś należy do dwóch gospodarstw, admin jednego z nich może
+  zakończyć także jego sesje używane w drugim. Przy 1–2 gospodarstwach to ryzyko akceptujemy.
+- Linter wychwytuje typowe pomyłki, nie celowe obejście: nazwę ustawienia sklejoną z kawałków
+  i podaną jako parametr szablonu `sql` w zwykłym zapytaniu można przemycić. To ryzyko
+  szczątkowe, pilnowane przeglądem kodu; model zagrożeń nie zakłada złośliwego programisty.
+- Dziennik audytu gospodarstwa czyta każdy jego członek. SPEC D-4 nie ogranicza odczytu do
+  admina; zawężenie, jeśli będzie potrzebne, to jedna zmiana polityki `audit_select` przy
+  ekranie dziennika.
+- Obowiązki dla Etapu 2 (API): `household_id` zawsze z sesji (B-1); ostatni admin (A-7);
+  przy usuwaniu domownika najpierw sesje, potem członkostwo (A-8); jednolite odpowiedzi i
+  fikcyjny hash przy logowaniu i rejestracji (enumeracja kont, A-2); dołączenie z zaproszenia
+  (F2.4) i reset hasła kodem (F2.5) dostaną własne, wąskie konteksty. Zaproszony nie jest
+  jeszcze członkiem, więc `withHousehold` go odrzuci, a obecna polityka pozwala dodać członka
+  tylko adminowi; F2.4 doda kontekst, który dopuszcza wyłącznie własne członkostwo z rolą z
+  ważnego, niewykorzystanego zaproszenia. `NotAMemberError` API mapuje na jeden kod dla
+  gospodarstwa nieistniejącego i obcego.
+- Migracje z danymi jako `myfridge_owner` też podlegają politykom; będą wymagały własnej polityki
+  albo opisanego wyjątku.

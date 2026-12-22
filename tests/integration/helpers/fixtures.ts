@@ -1,0 +1,119 @@
+// Test data (PLAN F1.3): factories and the fixture "two households, each with an admin and a
+// member". Seeding runs as the superuser, which is not subject to RLS, so fixtures never depend
+// on the policies they are used to test.
+import { createHash, randomBytes } from 'node:crypto';
+import type { Sql } from 'postgres';
+
+let sequence = 0;
+/** Unique, valid login name (SPEC A-1: lower case, digits, `.`, `_`, `-`, 3-32 characters). */
+const uniqueName = (prefix: string): string =>
+  `${prefix}${String(++sequence)}${randomBytes(3).toString('hex')}`;
+
+export interface UserRow {
+  id: string;
+  username: string;
+  displayName: string;
+}
+
+export interface HouseholdRow {
+  id: string;
+  name: string;
+}
+
+export interface SessionRow {
+  token: Buffer;
+  tokenHash: Buffer;
+  userId: string;
+}
+
+export async function createUser(
+  admin: Sql,
+  overrides: Partial<{ username: string; displayName: string; passwordHash: string }> = {},
+): Promise<UserRow> {
+  const username = overrides.username ?? uniqueName('user');
+  const displayName = overrides.displayName ?? `Użytkownik ${username}`;
+  const [row] = await admin<{ id: string }[]>`
+    insert into users (username, display_name) values (${username}, ${displayName}) returning id`;
+  if (row === undefined) throw new Error('createUser: no row');
+  await admin`
+    insert into user_credentials (user_id, password_hash)
+    values (${row.id}, ${overrides.passwordHash ?? 'argon2id-test-hash'})`;
+  return { id: row.id, username, displayName };
+}
+
+export async function createHousehold(
+  admin: Sql,
+  overrides: Partial<{ name: string }> = {},
+): Promise<HouseholdRow> {
+  const name = overrides.name ?? `Dom ${uniqueName('h')}`;
+  const [row] = await admin<{ id: string }[]>`
+    insert into households (name) values (${name}) returning id`;
+  if (row === undefined) throw new Error('createHousehold: no row');
+  return { id: row.id, name };
+}
+
+export async function addMember(
+  admin: Sql,
+  householdId: string,
+  userId: string,
+  role: 'admin' | 'member',
+): Promise<void> {
+  await admin`
+    insert into memberships (household_id, user_id, role) values (${householdId}, ${userId}, ${role})`;
+}
+
+export async function createSession(admin: Sql, userId: string): Promise<SessionRow> {
+  const token = randomBytes(32);
+  const tokenHash = createHash('sha256').update(token).digest();
+  await admin`
+    insert into sessions (token_hash, user_id, expires_at)
+    values (${tokenHash}, ${userId}, now() + interval '1 day')`;
+  return { token, tokenHash, userId };
+}
+
+export async function createAuditEvent(
+  admin: Sql,
+  householdId: string | null,
+  overrides: Partial<{ eventType: string; occurredAt: Date }> = {},
+): Promise<string> {
+  const [row] = await admin<{ id: string }[]>`
+    insert into audit_events (household_id, event_type, occurred_at)
+    values (${householdId}, ${overrides.eventType ?? 'test.event'},
+            ${overrides.occurredAt ?? new Date()})
+    returning id`;
+  if (row === undefined) throw new Error('createAuditEvent: no row');
+  return row.id;
+}
+
+export interface HouseholdFixture {
+  household: HouseholdRow;
+  admin: UserRow;
+  member: UserRow;
+  sessions: { admin: SessionRow; member: SessionRow };
+  auditEventId: string;
+}
+
+async function household(admin: Sql, label: string): Promise<HouseholdFixture> {
+  const row = await createHousehold(admin, { name: `Dom ${label}` });
+  const householdAdmin = await createUser(admin, { username: uniqueName(`admin${label}`) });
+  const member = await createUser(admin, { username: uniqueName(`member${label}`) });
+  await addMember(admin, row.id, householdAdmin.id, 'admin');
+  await addMember(admin, row.id, member.id, 'member');
+  return {
+    household: row,
+    admin: householdAdmin,
+    member,
+    sessions: {
+      admin: await createSession(admin, householdAdmin.id),
+      member: await createSession(admin, member.id),
+    },
+    auditEventId: await createAuditEvent(admin, row.id),
+  };
+}
+
+/** Households A and B, each with an admin, a member, their sessions and one audit event. */
+export async function twoHouseholds(
+  admin: Sql,
+): Promise<{ a: HouseholdFixture; b: HouseholdFixture }> {
+  return { a: await household(admin, 'a'), b: await household(admin, 'b') };
+}

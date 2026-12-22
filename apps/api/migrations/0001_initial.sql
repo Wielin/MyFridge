@@ -11,14 +11,21 @@ create table households (
 
 create table users (
   id uuid primary key default gen_random_uuid(),
-  -- Login and invitation address (A-6); unique regardless of letter case.
-  email text not null check (char_length(email) between 3 and 254),
+  -- Login name (A-1, A-6); no e-mail addresses are stored. Lower case only (the API
+  -- normalises input), so uniqueness is case-insensitive by construction.
+  username text not null unique check (username ~ '^[a-z0-9][a-z0-9._-]{2,31}$'),
   display_name text not null check (char_length(display_name) between 1 and 100),
-  -- Argon2id (A-1); never the password itself.
-  password_hash text not null,
   created_at timestamptz not null default now()
 );
-create unique index users_email_lower_key on users (lower(email));
+
+-- Password hashes apart from users: household members may see each other's accounts, but RLS
+-- (F1.2) shows a hash only to its owner and to the login of that account.
+create table user_credentials (
+  user_id uuid primary key references users (id) on delete cascade,
+  -- Argon2id (A-1); never the password itself.
+  password_hash text not null,
+  updated_at timestamptz not null default now()
+);
 
 create table memberships (
   household_id uuid not null references households (id) on delete cascade,
@@ -53,11 +60,13 @@ create table audit_events (
 create index audit_events_occurred_at_idx on audit_events (occurred_at);
 create index audit_events_household_id_idx on audit_events (household_id);
 
-grant select, insert, delete on households, users, memberships, sessions to myfridge_app;
+grant select, insert, delete on households, users, user_credentials, memberships, sessions
+  to myfridge_app;
 -- UPDATE only on columns the application may change: a session cannot be moved to another
 -- user or re-keyed (rotation = insert + delete), identifiers and timestamps stay fixed.
 grant update (name) on households to myfridge_app;
-grant update (email, display_name, password_hash) on users to myfridge_app;
+grant update (username, display_name) on users to myfridge_app;
+grant update (password_hash, updated_at) on user_credentials to myfridge_app;
 grant update (role) on memberships to myfridge_app;
 grant update (last_seen_at, expires_at) on sessions to myfridge_app;
 -- Append-only for the application; retention cleanup runs as the owner (F6.1).

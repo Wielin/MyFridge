@@ -4,6 +4,35 @@ import { defineConfig } from 'eslint/config';
 import svelte from 'eslint-plugin-svelte';
 import tseslint from 'typescript-eslint';
 
+// Database drivers and Drizzle driver bindings (SPEC B-2, see the block below).
+const DB_DRIVERS = [
+  'module',
+  'node:module',
+  'postgres',
+  'postgres/*',
+  'pg',
+  'pg/*',
+  'pg-promise',
+  'kysely',
+  'slonik',
+  '@electric-sql/pglite',
+  '@neondatabase/serverless',
+  '@vercel/postgres',
+  'drizzle-orm/postgres-js',
+  'drizzle-orm/postgres-js/*',
+  'drizzle-orm/node-postgres',
+  'drizzle-orm/node-postgres/*',
+  'drizzle-orm/pglite',
+  'drizzle-orm/pglite/*',
+];
+const DB_DRIVER_REGEX =
+  '/^(postgres|pg|pg-promise|kysely|slonik|@electric-sql\\/pglite|@neondatabase\\/serverless|@vercel\\/postgres|drizzle-orm\\/(postgres-js|node-postgres|pglite))(\\/|$)/';
+/** set_config and the RLS context settings written by apps/api/src/db/context.ts. */
+const DB_CONTEXT_REGEX =
+  '/set_config|app\\.(household_id|household_role|user_id|login_username|session_token_hash)/';
+const DB_ONLY_THROUGH_CONTEXT =
+  'Database access only through apps/api/src/db (withHousehold and the other context helpers, SPEC B-2, ADR 0006).';
+
 export default defineConfig(
   {
     ignores: [
@@ -33,6 +62,72 @@ export default defineConfig(
     rules: {
       // Explicit, so a preset change cannot silently drop the `any` ban.
       '@typescript-eslint/no-explicit-any': 'error',
+    },
+  },
+
+  // SPEC B-2, PLAN F1.2, ADR 0006: the database is reached only through apps/api/src/db
+  // (withHousehold and the other context helpers). Application and package code cannot import
+  // a driver (statically, dynamically or as a re-export), build raw SQL or name the RLS context
+  // settings, so it cannot open a connection, run a query outside a context transaction or
+  // forge a context. tests/tooling/fixtures mirrors the layout for tests/tooling/lint-rules.test.ts.
+  {
+    files: [
+      'apps/**/*.{ts,mts,cts,js,mjs,cjs,svelte}',
+      'packages/**/*.{ts,mts,cts,js,mjs,cjs,svelte}',
+      'tests/tooling/fixtures/apps/**/*.ts',
+      'tests/tooling/fixtures/packages/**/*.ts',
+    ],
+    ignores: ['apps/api/src/db/**', 'tests/tooling/fixtures/apps/api/src/db/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: DB_DRIVERS,
+              message: DB_ONLY_THROUGH_CONTEXT,
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: `ImportExpression[source.value=${DB_DRIVER_REGEX}]`,
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          selector: "CallExpression[callee.object.name='sql'][callee.property.name='raw']",
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          // sql['raw'], sql[name]
+          selector: "MemberExpression[object.name='sql'][computed=true]",
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          // const { raw } = sql
+          selector: "VariableDeclarator[id.type='ObjectPattern'][init.name='sql']",
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          // tx.execute runs arbitrary SQL in the context transaction, e.g. set_config.
+          selector: "MemberExpression[property.name='execute']",
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          selector: 'CallExpression[callee.name=/^(require|createRequire)$/]',
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          selector: `Literal[value=${DB_CONTEXT_REGEX}]`,
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+        {
+          selector: `TemplateElement[value.raw=${DB_CONTEXT_REGEX}]`,
+          message: DB_ONLY_THROUGH_CONTEXT,
+        },
+      ],
     },
   },
 

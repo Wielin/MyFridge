@@ -36,6 +36,48 @@ describe('eslint security rules', () => {
     expect(result.errorCount).toBeGreaterThan(0);
   });
 
+  it('[F1.2][B-2] rejects database driver imports outside apps/api/src/db', async () => {
+    const result = await lint('apps/api/src/routes/direct-db.ts');
+    const restricted = result.messages.filter((m) => m.ruleId === 'no-restricted-imports');
+    // Both the driver (postgres) and the Drizzle driver binding (drizzle-orm/postgres-js).
+    expect(restricted).toHaveLength(2);
+    expect(restricted[0]?.message).toMatch(/withHousehold/);
+  });
+
+  const flaggedLines = (result: ESLint.LintResult, rules: string[]): number[] =>
+    [
+      ...new Set(result.messages.filter((m) => rules.includes(m.ruleId ?? '')).map((m) => m.line)),
+    ].sort((x, y) => x - y);
+
+  it('[F1.2][B-2] rejects other drivers, re-exports and dynamic imports outside apps/api/src/db', async () => {
+    const result = await lint('apps/api/src/routes/other-drivers.ts');
+    expect(flaggedLines(result, ['no-restricted-imports', 'no-restricted-syntax'])).toEqual([
+      4, 5, 6, 10,
+    ]);
+  });
+
+  it('[F1.2][B-2] rejects raw SQL and RLS context settings outside apps/api/src/db', async () => {
+    const result = await lint('apps/web/src/raw-context.ts');
+    expect(flaggedLines(result, ['no-restricted-syntax'])).toEqual([5, 6, 7]);
+  });
+
+  it('[F1.2][B-2] rejects raw execution and other ways out of the context transaction', async () => {
+    const result = await lint('apps/api/src/routes/tx-escape.ts');
+    expect(flaggedLines(result, ['no-restricted-imports', 'no-restricted-syntax'])).toEqual([
+      3, 9, 10, 11, 12,
+    ]);
+  });
+
+  it('[F1.2][B-2] rejects a database driver in shared packages', async () => {
+    const result = await lint('packages/example/src/direct.ts');
+    expect(flaggedLines(result, ['no-restricted-imports'])).toEqual([2]);
+  });
+
+  it('[F1.2][B-2] allows the driver inside apps/api/src/db, the single access point', async () => {
+    const result = await lint('apps/api/src/db/allowed.ts');
+    expect(result.messages.filter((m) => m.ruleId === 'no-restricted-imports')).toEqual([]);
+  });
+
   it.each(['clean.ts', 'clean.svelte'])('accepts clean file %s', async (name) => {
     const result = await lint(name);
     expect(result.fatalErrorCount).toBe(0);

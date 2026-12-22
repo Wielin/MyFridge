@@ -65,10 +65,10 @@ Sesje, TOTP i limity prób są składane samodzielnie (D1). **Wpływ:** przejęc
 **Zabezpieczenia:** sprawdzone biblioteki niskiego poziomu (`@node-rs/argon2`, `otpauth`), testy
 według WSTG i przegląd kodu auth według ASVS V6/V7 (F2.1–F2.3, F10.1).
 
-### K4: Słabe powiązanie zaproszenia z adresem e-mail
+### K4: Zaproszenie nie weryfikuje tożsamości
 
-Bez wysyłki maili nie da się sprawdzić, że osoba z linkiem jest właścicielem podanego adresu.
-**Wpływ:** wejście obcej osoby do gospodarstwa. **Zabezpieczenia:** TTL 24 h, jednorazowość,
+Aplikacja nie zna adresów e-mail ani innych danych kontaktowych, więc kto ma link lub kod QR
+zaproszenia, ten dołącza do gospodarstwa i sam ustala login. **Wpływ:** wejście obcej osoby do gospodarstwa. **Zabezpieczenia:** TTL 24 h, jednorazowość,
 odwołanie, przekazanie osobiście lub kodem QR; admin widzi nowych członków i może ich usunąć (A-6,
 A-8, F2.4). Ograniczenie opisane w dokumentacji.
 

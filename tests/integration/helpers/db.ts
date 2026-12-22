@@ -13,6 +13,8 @@ export interface TestDatabase {
   owner: Sql;
   /** myfridge_app: what the API uses. */
   app: Sql;
+  /** Connection URLs per role, for tests that need their own pool (e.g. max: 1). */
+  urls: { owner: string; app: string };
   end: () => Promise<void>;
 }
 
@@ -47,6 +49,10 @@ export async function createTestDatabase(): Promise<TestDatabase> {
     admin,
     owner,
     app,
+    urls: {
+      owner: urlFor(name, 'myfridge_owner', passwords.owner).href,
+      app: urlFor(name, 'myfridge_app', passwords.app).href,
+    },
     end: async () => {
       await Promise.all([admin.end(), owner.end(), app.end()]);
       await root`drop database ${root(name)} with (force)`;
@@ -55,13 +61,21 @@ export async function createTestDatabase(): Promise<TestDatabase> {
   };
 }
 
-/** Message of the database error a query rejects with ('' when it succeeds). */
+/**
+ * Messages of the error a query rejects with, including its causes ('' when it succeeds).
+ * Drizzle wraps the driver error ("Failed query: …") and keeps the database message in `cause`.
+ */
 export async function errorOf(query: PromiseLike<unknown>): Promise<string> {
   try {
     await query;
     return '';
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    const messages: string[] = [];
+    for (let current: unknown = error; current !== undefined;) {
+      messages.push(current instanceof Error ? current.message : JSON.stringify(current));
+      current = current instanceof Error ? current.cause : undefined;
+    }
+    return messages.join(' <- ');
   }
 }
 

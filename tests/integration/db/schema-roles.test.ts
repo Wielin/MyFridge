@@ -4,16 +4,26 @@
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import { is } from 'drizzle-orm';
 import { getTableConfig, PgTable } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDatabase, type Database } from '../../../apps/api/src/db/context.ts';
 import { migrate, MIGRATIONS_DIR } from '../../../apps/api/src/db/migrate.ts';
 import * as schema from '../../../apps/api/src/db/schema.ts';
+import { auditEvents, sessions } from '../../../apps/api/src/db/schema.ts';
 import { createTestDatabase, errorOf, useTestDatabase, type TestDatabase } from '../helpers/db.ts';
 import { roleProblems } from '../helpers/role-check.ts';
 
-const TABLES = ['audit_events', 'households', 'memberships', 'sessions', 'users'];
+const TABLES = [
+  'audit_events',
+  'households',
+  'memberships',
+  'sessions',
+  'user_credentials',
+  'users',
+];
 const migrationNames = (): string[] =>
   readdirSync(MIGRATIONS_DIR)
     .filter((name) => name.endsWith('.sql'))
@@ -247,6 +257,7 @@ describe('[F1.1][B-2] database roles', () => {
       users: readWrite,
       memberships: readWrite,
       sessions: readWrite,
+      user_credentials: readWrite,
       // D-4: the audit log is append-only for the application.
       audit_events: ['INSERT', 'SELECT'],
       schema_migrations: [],
@@ -275,7 +286,8 @@ describe('[F1.1][B-2] database roles', () => {
       households: ['name'],
       memberships: ['role'],
       sessions: ['expires_at', 'last_seen_at'],
-      users: ['display_name', 'email', 'password_hash'],
+      user_credentials: ['password_hash', 'updated_at'],
+      users: ['display_name', 'username'],
     });
   });
 });
@@ -283,44 +295,60 @@ describe('[F1.1][B-2] database roles', () => {
 describe('[F1.1] schema rules', () => {
   const getDb = useTestDatabase((created) => migrate(created.owner));
   let db: TestDatabase;
+  let app: Database;
   beforeAll(() => {
     db = getDb();
+    app = createDatabase(db.app);
   });
 
-  const newUser = async (email: string): Promise<string> => {
-    const [user] = await db.app<{ id: string }[]>`
-      insert into users (email, display_name, password_hash)
-      values (${email}, 'Ala', 'argon2id-hash') returning id`;
+  // Seeding as the superuser: these tests are about constraints and grants, not RLS (F1.2).
+  const newUser = async (username: string): Promise<string> => {
+    const [user] = await db.admin<{ id: string }[]>`
+      insert into users (username, display_name) values (${username}, 'Ala') returning id`;
     return user?.id ?? '';
   };
+  const unique = (prefix: string): string => `${prefix}${randomBytes(4).toString('hex')}`;
 
-  it('[F1.1][D-4] the audit log is append-only for myfridge_app; only the owner deletes (retention)', async () => {
-    const [event] = await db.app<{ id: string }[]>`
-      insert into audit_events (event_type) values ('test.event') returning id`;
-    const id = event?.id ?? '';
-    expect(id).toMatch(/^[0-9a-f-]{36}$/);
-    expect(
-      await errorOf(db.app`update audit_events set event_type = 'forged' where id = ${id}`),
-    ).toMatch(/permission denied/);
-    expect(await errorOf(db.app`delete from audit_events where id = ${id}`)).toMatch(
-      /permission denied/,
+  it('[F1.1][D-4] the audit log is append-only for myfridge_app', async () => {
+    const user = await newUser(unique('audyt'));
+    const [household] = await db.admin<{ id: string }[]>`
+      insert into households (name) values ('Dom') returning id`;
+    const householdId = household?.id ?? '';
+    await db.admin`insert into memberships (household_id, user_id, role)
+                   values (${householdId}, ${user}, 'member')`;
+    const id = randomUUID();
+    await app.withHousehold(householdId, user, (tx) =>
+      tx.insert(auditEvents).values({ id, householdId, eventType: 'test.event' }),
     );
+    // Each attempt in its own unit of work: a denied statement aborts its transaction.
+    const attempts = {
+      update: await errorOf(
+        app.withHousehold(householdId, user, (tx) =>
+          tx.update(auditEvents).set({ eventType: 'forged' }).where(eq(auditEvents.id, id)),
+        ),
+      ),
+      delete: await errorOf(
+        app.withHousehold(householdId, user, (tx) =>
+          tx.delete(auditEvents).where(eq(auditEvents.id, id)),
+        ),
+      ),
+    };
+    expect(attempts.update).toMatch(/permission denied/);
+    expect(attempts.delete).toMatch(/permission denied/);
     const [kept] = await db.admin<{ event_type: string }[]>`
       select event_type from audit_events where id = ${id}`;
     expect(kept?.event_type).toBe('test.event');
-    // F6.1 retention cleanup runs as the owner.
-    expect(await errorOf(db.owner`delete from audit_events where id = ${id}`)).toBe('');
   });
 
   it('[F1.1][D-4] an audit event type is a short machine name, never free text', async () => {
     for (const type of ['Login', 'user logged in', 'a'.repeat(65), '', '1login']) {
       expect(
-        await errorOf(db.app`insert into audit_events (event_type) values (${type})`),
+        await errorOf(db.admin`insert into audit_events (event_type) values (${type})`),
         type,
       ).toMatch(/check constraint/);
     }
     expect(
-      await errorOf(db.app`insert into audit_events (event_type) values ('session.revoked')`),
+      await errorOf(db.admin`insert into audit_events (event_type) values ('session.revoked')`),
     ).toBe('');
   });
 
@@ -345,10 +373,10 @@ describe('[F1.1] schema rules', () => {
     expect(columns.map((c) => c.column_name)).toContain('token_hash');
     expect(columns.map((c) => c.column_name)).not.toContain('token');
 
-    const userId = await newUser('sesja@example.com');
+    const userId = await newUser(unique('sesja'));
     const insert = (hash: Buffer): PromiseLike<unknown> =>
-      db.app`insert into sessions (token_hash, user_id, expires_at)
-             values (${hash}, ${userId}, now() + interval '1 day')`;
+      db.admin`insert into sessions (token_hash, user_id, expires_at)
+               values (${hash}, ${userId}, now() + interval '1 day')`;
     for (const size of [0, 16, 31, 33, 64]) {
       expect(await errorOf(insert(randomBytes(size))), `${String(size)} bytes`).toMatch(
         /check constraint/,
@@ -358,32 +386,46 @@ describe('[F1.1] schema rules', () => {
   });
 
   it('[F1.1][A-1] a session cannot be moved to another user or given another token', async () => {
-    const owner = await newUser('wlasciciel@example.com');
-    const other = await newUser('inny@example.com');
+    const owner = await newUser(unique('wlasciciel'));
+    const other = await newUser(unique('inny'));
     const hash = randomBytes(32);
-    await db.app`insert into sessions (token_hash, user_id, expires_at)
-                 values (${hash}, ${owner}, now() + interval '1 day')`;
-    expect(
-      await errorOf(db.app`update sessions set user_id = ${other} where token_hash = ${hash}`),
-    ).toMatch(/permission denied/);
-    expect(
-      await errorOf(
-        db.app`update sessions set token_hash = ${randomBytes(32)} where token_hash = ${hash}`,
+    await db.admin`insert into sessions (token_hash, user_id, expires_at)
+                   values (${hash}, ${owner}, now() + interval '1 day')`;
+    const attempts = {
+      move: await errorOf(
+        app.withSession(hash, (tx) =>
+          tx.update(sessions).set({ userId: other }).where(eq(sessions.tokenHash, hash)),
+        ),
       ),
-    ).toMatch(/permission denied/);
-    expect(
-      await errorOf(db.app`update sessions set last_seen_at = now() where token_hash = ${hash}`),
-    ).toBe('');
+      rekey: await errorOf(
+        app.withSession(hash, (tx) =>
+          tx
+            .update(sessions)
+            .set({ tokenHash: randomBytes(32) })
+            .where(eq(sessions.tokenHash, hash)),
+        ),
+      ),
+    };
+    expect(attempts.move).toMatch(/permission denied/);
+    expect(attempts.rekey).toMatch(/permission denied/);
+    const touched = await app.withSession(hash, (tx) =>
+      tx
+        .update(sessions)
+        .set({ lastSeenAt: new Date() })
+        .where(eq(sessions.tokenHash, hash))
+        .returning({ userId: sessions.userId }),
+    );
+    expect(touched).toEqual([{ userId: owner }]);
   });
 
   it('[F1.1][A-7] a membership role is admin or member, nothing else', async () => {
-    const [household] = await db.app<{ id: string }[]>`
+    const [household] = await db.admin<{ id: string }[]>`
       insert into households (name) values ('Dom') returning id`;
     const join = async (role: string | null): Promise<string> => {
-      const userId = await newUser(`rola-${randomBytes(4).toString('hex')}@example.com`);
+      const userId = await newUser(unique('rola'));
       return errorOf(
-        db.app`insert into memberships (household_id, user_id, role)
-               values (${household?.id ?? ''}, ${userId}, ${role})`,
+        db.admin`insert into memberships (household_id, user_id, role)
+                 values (${household?.id ?? ''}, ${userId}, ${role})`,
       );
     };
     for (const role of ['owner', 'Admin', 'MEMBER', '']) {
@@ -394,11 +436,15 @@ describe('[F1.1] schema rules', () => {
     expect(await join('member')).toBe('');
   });
 
-  it('[F1.1][A-1] the login e-mail is unique regardless of letter case', async () => {
-    await newUser('Ala.Kot@Example.com');
-    expect(await errorOf(newUser('ala.kot@example.com'))).toMatch(/duplicate key|unique/);
-    expect(await errorOf(newUser('ola.pies@example.com'))).toBe('');
-    expect(await errorOf(newUser('ab'))).toMatch(/check constraint/);
+  it('[F1.1][A-1] the login is a unique lower-case name of 3-32 allowed characters', async () => {
+    const name = unique('ala.kot_');
+    await newUser(name);
+    expect(await errorOf(newUser(name))).toMatch(/duplicate key|unique/);
+    expect(await errorOf(newUser(unique('ola-pies.')))).toBe('');
+    for (const bad of ['Ala', 'ab', 'a'.repeat(33), 'ala kot', 'ala@kot.pl', '.ala', '']) {
+      expect(await errorOf(newUser(bad)), bad).toMatch(/check constraint/);
+    }
+    expect(await errorOf(newUser('a'.repeat(32)))).toBe('');
   });
 
   it('[F1.1][D1] the Drizzle schema matches the migrated database', async () => {
