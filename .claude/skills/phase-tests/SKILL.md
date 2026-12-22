@@ -1,6 +1,6 @@
 ---
 name: phase-tests
-description: Prowadzi TDD fazy planu MyFridge w dwóch trybach. "red" (przed kodem) zamienia punkty Auto/Gotowe gdy z docs/PLAN.md i wymagania SPEC w testy, które mają padać z właściwego powodu. "verify" (po kodzie) uruchamia testy, wykrywa oszukiwanie testów, zleca niezależny przegląd i proponuje komunikat commita z dowodami. Używaj przy "testy fazy", "przetestuj F1.2", "zacznij fazę", "TDD", "czy faza jest gotowa", oraz na początku i końcu implementacji fazy.
+description: Prowadzi TDD fazy planu MyFridge w dwóch trybach. "red" (przed kodem) zamienia punkty Auto/Gotowe gdy z docs/PLAN.md i wymagania SPEC w testy, które mają padać z właściwego powodu. "verify" (po kodzie) uruchamia wszystkie sprawdzenia z CI i buduje obrazy Dockera, wykrywa oszukiwanie testów, zleca niezależny przegląd i proponuje komunikat commita z dowodami. Używaj przy "testy fazy", "przetestuj F1.2", "zacznij fazę", "TDD", "czy faza jest gotowa", oraz na początku i końcu implementacji fazy.
 argument-hint: "<faza, np. F1.2> [red|verify]"
 ---
 
@@ -33,11 +33,13 @@ Zasady TDD (testy z intencji, zakazane skróty) są w CLAUDE.md. Nie commituj. N
 
 ## `verify` (po kodzie)
 
-1. Uruchom offline: `pnpm lint`, `pnpm typecheck`, `pnpm test`. Docker/sieć (`pnpm test:integration`, `pnpm test:infra`) tylko po zgodzie; resztę, kroki GitHub i urządzeń podaj użytkownikowi w osobnych blokach `bash`.
-2. Każdy punkt `Gotowe gdy`: który test lub artefakt go dowodzi i jaki wynik; brak dowodu = otwarty. Sprawdź w `git diff`, że testy z `red` istnieją z niezmienionymi asercjami.
-3. Szukaj oszustw (Grep po diffie): stała pod fiksturę, `if (input === '…')`, `.skip`/`.only`/`.todo`, osłabione asercje, mock testowanej jednostki, połknięty `catch`, `NODE_ENV === 'test'`, `any`/`@ts-ignore`/`eslint-disable` bez uzasadnienia. Zgłoś z `plik:linia`; testów nie naprawiaj po cichu.
-4. Logika czysta (`receipt-parser`, `resolveDefaultExpiry`, auto-zatwierdzenie, `withHousehold`) i skonfigurowany Stryker: próg ≥ 80%, przeżyłe mutanty = luki. Brak Strykera: zaproponuj z uzasadnieniem B-7.
-5. Uruchom subagenta `test-reviewer` (faza, ID, pliki, wynik czerwonego etapu i lista mutacji, bo nie ma ich w żadnym pliku). Dla faz z bazą, auth, API, frontendem, `infra/` lub zależnościami także `security-reviewer`. Ustaleń nie łagodź.
-6. Werdykt: gotowe, gdy każdy punkt `Gotowe gdy` ma dowód, brak otwartych ustaleń o wadze wysokiej, a kroki manualne są wykonane. Wtedy: ✅ z datą w nagłówku fazy w PLAN, linia `Stan manualny:` uzupełniona, komunikat commita. Kroki niewykonane: linia `Stan manualny:` z „do wykonania”, bez ✅. Podaj listę plików do `git add` i komunikat commita po polsku (`F1.2: …`, ID wymagań, czerwone→zielone, wyniki testów). Macierz `docs/bezpieczenstwo/macierz.md` i ADR w `docs/adr/` tylko gdy faza tego wymaga.
+1. **Sprawdzenia CI.** Przeczytaj `.github/workflows/ci.yml` i uruchom lokalnie każdy krok sprawdzający, także z Dockerem i siecią (`pnpm test:integration`, `pnpm test:infra`, OSV-Scanner przez `docker run` z tym samym digestem, `npm audit signatures`). Lista kroków pochodzi z `ci.yml`, nie z pamięci. Pliki wynikowe (np. SBOM) zapisuj w katalogu tymczasowym poza repo. Potem `docker compose build` w katalogu głównym, bez `--no-cache`: obraz może nie zawierać pliku, który lokalnie istnieje.
+   Pokaż tabelę: krok → przeszedł / padł / nieuruchomiony + powód. Kroki nieuruchomione, kroki GitHub i urządzeń podaj użytkownikowi w osobnych blokach `bash`.
+2. **Stan repo.** Z `git status --short` i `git diff` wypisz: pliki tymczasowe, sekrety (wartości nie cytuj, podaj tylko `plik:linia`; `.env` nie czytaj) oraz nieśledzone pliki, od których zależy kod lub testy. Te ostatnie muszą trafić na listę do `git add`, inaczej CI padnie mimo zielonych testów lokalnych.
+3. Każdy punkt `Gotowe gdy`: który test lub artefakt go dowodzi i jaki wynik; brak dowodu = otwarty. Sprawdź w `git diff`, że testy z `red` istnieją z niezmienionymi asercjami.
+4. Szukaj oszustw (Grep po diffie): stała pod fiksturę, `if (input === '…')`, `.skip`/`.only`/`.todo`, osłabione asercje, mock testowanej jednostki, połknięty `catch`, `NODE_ENV === 'test'`, `any`/`@ts-ignore`/`eslint-disable` bez uzasadnienia. Zgłoś z `plik:linia`; testów nie naprawiaj po cichu.
+5. Logika czysta (`receipt-parser`, `resolveDefaultExpiry`, auto-zatwierdzenie, `withHousehold`) i skonfigurowany Stryker: próg ≥ 80%, przeżyłe mutanty = luki. Brak Strykera: zaproponuj z uzasadnieniem B-7.
+6. Uruchom subagenta `test-reviewer` (faza, ID, pliki, wynik czerwonego etapu i lista mutacji, bo nie ma ich w żadnym pliku). Dla faz z bazą, auth, API, frontendem, `infra/` lub zależnościami także `security-reviewer`. Ustaleń nie łagodź.
+7. Werdykt: gotowe, gdy wszystkie sprawdzenia z kroku 1 przeszły (nieuruchomione = otwarte, dopóki użytkownik nie poda wyniku), każdy punkt `Gotowe gdy` ma dowód, brak otwartych ustaleń o wadze wysokiej, a kroki manualne są wykonane. Wtedy: ✅ z datą w nagłówku fazy w PLAN, linia `Stan manualny:` uzupełniona, komunikat commita. Kroki niewykonane: linia `Stan manualny:` z „do wykonania”, bez ✅. Podaj listę plików do `git add` i komunikat commita po polsku (`F1.2: …`, ID wymagań, czerwone→zielone, wyniki testów). Macierz `docs/bezpieczenstwo/macierz.md` i ADR w `docs/adr/` tylko gdy faza tego wymaga.
 
 Test wydaje się błędny lub sprzeczny ze SPEC: zatrzymaj się i opisz użytkownikowi.
