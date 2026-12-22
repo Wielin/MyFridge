@@ -453,6 +453,27 @@ describe('[F1.2][B-2] narrow contexts: login, session, user', () => {
     expect(count?.n).toBe(0);
   });
 
+  it('[F1.2][A-5] creating a household needs its id, the admin role and a user in the context', async () => {
+    // Straight against the policy: the helpers never produce these incomplete contexts.
+    const creator = await createUser(db.admin);
+    const createWith = (role: string, userId: string): Promise<string> => {
+      const id = randomUUID();
+      return errorOf(
+        db.app.begin(async (tx) => {
+          await tx`select set_config('app.household_id', ${id}, true),
+                          set_config('app.household_role', ${role}, true),
+                          set_config('app.user_id', ${userId}, true)`;
+          await tx`insert into households (id, name) values (${id}, 'Dom')`;
+        }),
+      );
+    };
+    expect(await createWith('admin', '')).toMatch(/row-level security/);
+    expect(await createWith('member', creator.id)).toMatch(/row-level security/);
+    expect(await createWith('', creator.id)).toMatch(/row-level security/);
+    // Control: the complete context works, so the refusals above come from the missing part.
+    expect(await createWith('admin', creator.id)).toBe('');
+  });
+
   it('[F1.2][A-5] a new household and its first admin are created together', async () => {
     const creator = await createUser(db.admin);
     const householdId = await app.withNewHousehold(creator.id, async (tx, id) => {
