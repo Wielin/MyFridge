@@ -1,0 +1,220 @@
+// PLAN F2.2: authorization of every route of the API (SPEC B-1, B-3, SPEC §6.1): IDOR between
+// households, roles, sessions and mass assignment. The routes come from the router, the cases
+// from the table below; a route without a case fails the first test.
+//
+// A new route needs an entry in CASES. For a household route it says how to call it on a resource
+// of household A; the tests then call it as A, as the admin of household B and as a plain member.
+import { randomUUID } from 'node:crypto';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { listRoutes, type RouteInfo } from '../../../apps/api/src/route-registry.ts';
+import {
+  Client,
+  expectStatus,
+  PASSWORD,
+  useApi,
+  type HouseholdAccount,
+  type Method,
+  type Reply,
+} from '../../integration/helpers/api.ts';
+import { coverageProblems, routeKey, type RouteCaseShape } from '../helpers/route-coverage.ts';
+
+/** Household A, whose resources everybody tries to reach. */
+interface Target {
+  admin: HouseholdAccount;
+  member: HouseholdAccount;
+}
+
+interface RouteCase extends RouteCaseShape {
+  /** A body the route accepts; only for routes that change state. */
+  body?: () => Promise<Record<string, unknown>> | Record<string, unknown>;
+  /** Household routes: where the resources of A are, by the names of `ids`. */
+  ids?: Record<string, (a: Target) => string>;
+}
+
+describe('[F2.2][B-1] authorization of every route', () => {
+  const getApi = useApi();
+  let routes: RouteInfo[];
+  let a: Target;
+  let b: HouseholdAccount;
+
+  const householdId = (target: Target): string => target.admin.householdId;
+  const CASES: Record<string, RouteCase> = {
+    'GET /health': { kind: 'public' },
+    'POST /register': {
+      kind: 'public',
+      body: async () => (await getApi().registration()).body,
+    },
+    'POST /login': {
+      kind: 'public',
+      body: async () => ({ username: (await getApi().account()).username, password: PASSWORD }),
+    },
+    'POST /logout': { kind: 'account', body: () => ({}) },
+    'GET /session': { kind: 'account' },
+    'POST /password': {
+      kind: 'account',
+      body: () => ({ currentPassword: PASSWORD, newPassword: 'niebieski czajnik gwizdze cicho' }),
+    },
+    'POST /households': { kind: 'account', body: () => ({ name: 'Nowy dom' }) },
+    'GET /households/:householdId': {
+      kind: 'household',
+      role: 'member',
+      ids: { 'params.householdId': householdId },
+    },
+    'PATCH /households/:householdId': {
+      kind: 'household',
+      role: 'admin',
+      ids: { 'params.householdId': householdId },
+      body: () => ({ name: 'Nowa nazwa' }),
+    },
+  };
+
+  beforeAll(async () => {
+    const api = getApi();
+    await api.app.ready();
+    routes = listRoutes(api.app);
+  });
+
+  const setUp = async (): Promise<void> => {
+    const api = getApi();
+    const admin = await api.founder('Dom A');
+    a = { admin, member: await api.member(admin.householdId) };
+    b = await api.founder('Dom B');
+  };
+
+  const casesOf = (kind: RouteCase['kind']): [string, RouteCase][] => {
+    const found = Object.entries(CASES).filter(([, testCase]) => testCase.kind === kind);
+    expect(found.length, `${kind} cases`).toBeGreaterThan(0);
+    return found;
+  };
+  const isWrite = (key: string): boolean => !key.startsWith('GET ');
+
+  /** Calls the route on the resources of A, or with `ids` replaced. */
+  const call = async (
+    key: string,
+    client: Client,
+    options: { extra?: Record<string, unknown>; ids?: Record<string, string> } = {},
+  ): Promise<Reply> => {
+    const testCase = CASES[key];
+    if (testCase === undefined) throw new Error(`no case for ${key}`);
+    const [method = '', pattern = ''] = key.split(' ');
+    const body = { ...(await testCase.body?.()), ...options.extra };
+    let url = pattern;
+    for (const [name, resource] of Object.entries(testCase.ids ?? {})) {
+      const value = options.ids?.[name] ?? resource(a);
+      const [place = '', field = ''] = name.split('.');
+      if (place === 'params') url = url.replace(`:${field}`, value);
+      else body[field] = value;
+    }
+    return client.send(method as Method, url, isWrite(key) ? { body } : {});
+  };
+
+  /** Everything household A owns, as the superuser sees it. */
+  const stateOfA = async (): Promise<unknown[]> => [
+    ...(await getApi().admin`
+    select h.name, h.created_at,
+      (select jsonb_agg(to_jsonb(m) order by m.user_id) from memberships m
+        where m.household_id = h.id) as members
+    from households h where h.id = ${a.admin.householdId}`),
+  ];
+
+  it('[F2.2][B-1] every route of the router has exactly one case, and every case a route', () => {
+    expect(coverageProblems(routes, CASES)).toEqual([]);
+    expect(routes.map(routeKey).sort()).toEqual(Object.keys(CASES).sort());
+  });
+
+  it('[F2.2][B-1] a route added without saying who may call it is noticed (negative)', async () => {
+    const app = getApi().newApp();
+    app.get('/forgotten', () => ({ ok: true }));
+    await app.ready();
+    const forgotten = listRoutes(app).filter((route) => route.url === '/forgotten');
+    expect(forgotten).toEqual([{ method: 'GET', url: '/forgotten', access: undefined }]);
+    expect(coverageProblems(listRoutes(app), CASES)).toEqual([
+      'GET /forgotten: does not say who may call it',
+    ]);
+  });
+
+  it('[F2.2][B-1] IDOR: the admin of household B gets 404 for every resource of A, and nothing changes', async () => {
+    await setUp();
+    for (const [key, testCase] of casesOf('household')) {
+      const before = await stateOfA();
+      const foreign = await call(key, b.client);
+      expectStatus(foreign, 404, key);
+      // Nothing that tells a foreign resource from one that does not exist.
+      const unknown = Object.fromEntries(
+        Object.keys(testCase.ids ?? {}).map((name) => [name, randomUUID()]),
+      );
+      const missing = await call(key, b.client, { ids: unknown });
+      expect({ status: foreign.status, text: foreign.text }, key).toEqual({
+        status: missing.status,
+        text: missing.text,
+      });
+      expect(await stateOfA(), key).toEqual(before);
+      // Control: the same request works for the admin of A, so 404 came from the authorization.
+      const own = await call(key, a.admin.client);
+      expect(own.status, `${key} as the admin of A: ${own.text}`).toBeLessThan(300);
+    }
+  });
+
+  it('[F2.2][A-5] a plain member gets 403 on every admin route, and nothing changes', async () => {
+    await setUp();
+    const adminRoutes = casesOf('household').filter(([, testCase]) => testCase.role === 'admin');
+    expect(adminRoutes.length).toBeGreaterThan(0);
+    for (const [key] of adminRoutes) {
+      const before = await stateOfA();
+      expectStatus(await call(key, a.member.client), 403, key);
+      expect(await stateOfA(), key).toEqual(before);
+    }
+    for (const [key, testCase] of casesOf('household')) {
+      if (testCase.role !== 'member') continue;
+      const reply = await call(key, a.member.client);
+      expect(reply.status, `${key}: ${reply.text}`).toBeLessThan(300);
+    }
+  });
+
+  it('[F2.2][B-1] without a session every route except the public ones gives 401', async () => {
+    await setUp();
+    for (const [key] of [...casesOf('account'), ...casesOf('household')]) {
+      const before = await stateOfA();
+      expectStatus(await call(key, getApi().client()), 401, key);
+      expect(await stateOfA(), key).toEqual(before);
+    }
+  });
+
+  it('[F2.2][B-3] mass assignment: role, householdId, createdBy or any unknown field gives 400 on every write', async () => {
+    await setUp();
+    const writes = Object.entries(CASES).filter(([key]) => isWrite(key));
+    expect(writes.length).toBeGreaterThan(0);
+    const smuggled: Record<string, unknown> = {
+      role: 'admin',
+      householdId: b.householdId,
+      createdBy: b.id,
+      // Strict means every unknown field, not a list of forbidden ones.
+      surprise: true,
+    };
+    // Counts of everything a request could create.
+    const totals = async (): Promise<unknown[]> => [
+      ...(await getApi().admin`
+      select (select count(*)::int from households) as households,
+             (select count(*)::int from memberships) as memberships,
+             (select count(*)::int from users) as users,
+             (select count(*)::int from sessions) as sessions`),
+    ];
+    for (const [key, testCase] of writes) {
+      // Somebody the route would serve: the admin of A, or a founder before creating a household.
+      const client =
+        testCase.kind === 'household' ? a.admin.client : (await getApi().account()).client;
+      for (const [field, value] of Object.entries(smuggled)) {
+        const body = { ...(await testCase.body?.()), [field]: value };
+        const [method = '', pattern = ''] = key.split(' ');
+        const url = pattern.replace(':householdId', a.admin.householdId);
+        const before = [await stateOfA(), await totals()];
+        const reply = await client.send(method as Method, url, { body });
+        expectStatus(reply, 400, `${key} with ${field}`);
+        expect([await stateOfA(), await totals()], `${key} with ${field}`).toEqual(before);
+      }
+      // Control: without the extra field the same request is accepted.
+      const accepted = await call(key, client);
+      expect(accepted.status, `${key}: ${accepted.text}`).toBeLessThan(300);
+    }
+  });
+});

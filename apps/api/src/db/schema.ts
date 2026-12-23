@@ -1,6 +1,14 @@
 // Drizzle schema (PLAN F1.1, SPEC D1). Mirrors apps/api/migrations/*.sql, which are the source
 // of truth for the database; tests/integration/db/schema-roles.test.ts fails on any drift.
-import { customType, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import {
+  customType,
+  integer,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uuid,
+} from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
@@ -33,8 +41,10 @@ export const memberships = pgTable(
     householdId: uuid('household_id')
       .notNull()
       .references(() => households.id, { onDelete: 'cascade' }),
+    // Unique: one household per account (D22).
     userId: uuid('user_id')
       .notNull()
+      .unique()
       .references(() => users.id, { onDelete: 'cascade' }),
     role: text('role', { enum: ['admin', 'member'] }).notNull(),
     createdAt: createdAt(),
@@ -57,6 +67,22 @@ export const founderCodes = pgTable('founder_codes', {
   codeHash: bytea('code_hash').primaryKey(),
   createdAt: createdAt(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+});
+
+/** The right to create one household, from registering with a founder code (D-F2-3). */
+export const householdGrants = pgTable('household_grants', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  createdAt: createdAt(),
+});
+
+/** Failed logins per account name (A-2); the key is the SHA-256 of the username. */
+export const loginAttempts = pgTable('login_attempts', {
+  keyHash: bytea('key_hash').primaryKey(),
+  failures: integer('failures').notNull(),
+  lastFailureAt: timestamp('last_failure_at', { withTimezone: true }).notNull(),
+  blockedUntil: timestamp('blocked_until', { withTimezone: true }),
 });
 
 export const auditEvents = pgTable('audit_events', {

@@ -16,8 +16,12 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm fetch --frozen-lockfile
 
 COPY . .
+# The workspace runs @myfridge/schemas from its TypeScript source. Node does not strip types
+# inside node_modules, where `deploy` puts it, so in the image its entry point is the build.
 RUN pnpm install --frozen-lockfile --offline \
+ && pnpm --filter @myfridge/schemas build \
  && pnpm --filter @myfridge/api build \
+ && (cd packages/schemas && npm pkg set exports=./dist/index.js) \
  && pnpm --filter @myfridge/api deploy --prod /out
 
 FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:205ca5a5517c7c6177471aa27774daa918e87e291796688877eded3b01e3f8b6 AS runtime

@@ -1,7 +1,7 @@
 // PLAN F1.2: Row-Level Security and the single access point (SPEC B-2, K2, SPEC §6.1 database
 // part). Every query here runs as myfridge_app (or myfridge_owner where stated), through the same
 // context helpers the API uses; the superuser only seeds data and reads catalogs.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import postgres from 'postgres';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -9,7 +9,10 @@ import { createDatabase, type Database, type Tx } from '../../../apps/api/src/db
 import { migrate } from '../../../apps/api/src/db/migrate.ts';
 import {
   auditEvents,
+  founderCodes,
+  householdGrants,
   households,
+  loginAttempts,
   memberships,
   sessions,
   userCredentials,
@@ -19,6 +22,7 @@ import { errorOf, useTestDatabase, type TestDatabase } from '../helpers/db.ts';
 import {
   createAuditEvent,
   createFounderCode,
+  createLoginAttempts,
   createSession,
   createUser,
   twoHouseholds,
@@ -69,7 +73,9 @@ describe('[F1.2][B-2] row-level security on every table', () => {
     expect(tables).toEqual([
       'audit_events',
       'founder_codes',
+      'household_grants',
       'households',
+      'login_attempts',
       'memberships',
       'sessions',
       'user_credentials',
@@ -410,24 +416,26 @@ describe('[F1.2][B-2] narrow contexts: login, session, user', () => {
   });
 
   it('[F1.2][B-2] the user context sees own memberships and their households only', async () => {
-    const both = await createUser(db.admin);
-    await db.admin`insert into memberships (household_id, user_id, role)
-                   values (${a.household.id}, ${both.id}, 'member'), (${b.household.id}, ${both.id}, 'member')`;
-    const seen = await app.withUser(both.id, async (tx) => ({
-      households: ids(await tx.select({ id: households.id }).from(households)),
-      memberships: (await tx.select({ userId: memberships.userId }).from(memberships)).map(
-        (m) => m.userId,
-      ),
-      users: ids(await tx.select({ id: users.id }).from(users)),
-    }));
-    expect(seen.households).toEqual([a.household.id, b.household.id].sort());
-    expect(seen.memberships).toEqual([both.id, both.id]);
-    expect(seen.users).toEqual([both.id]);
+    // One account, at most one household (D22): separate people in A and in B.
+    for (const own of [a, b]) {
+      const seen = await app.withUser(own.member.id, async (tx) => ({
+        households: ids(await tx.select({ id: households.id }).from(households)),
+        memberships: await tx
+          .select({ householdId: memberships.householdId, userId: memberships.userId })
+          .from(memberships),
+        users: ids(await tx.select({ id: users.id }).from(users)),
+      }));
+      expect(seen.households).toEqual([own.household.id]);
+      expect(seen.memberships).toEqual([{ householdId: own.household.id, userId: own.member.id }]);
+      expect(seen.users).toEqual([own.member.id]);
+    }
 
-    const alone = await app.withUser(a.admin.id, (tx) =>
-      tx.select({ id: households.id }).from(households),
-    );
-    expect(ids(alone)).toEqual([a.household.id]);
+    const alone = await createUser(db.admin);
+    const nothing = await app.withUser(alone.id, async (tx) => ({
+      households: ids(await tx.select({ id: households.id }).from(households)),
+      memberships: await tx.select({ userId: memberships.userId }).from(memberships),
+    }));
+    expect(nothing).toEqual({ households: [], memberships: [] });
   });
 
   it('[F1.2][A-7] a user cannot promote their own membership outside a household context', async () => {
@@ -590,33 +598,73 @@ describe('[F1.2][A-7] membership is verified and roles are enforced in the datab
     expect(count?.n).toBe(2);
   });
 
-  it('[F1.2][B-2] a user of two households sees, in the context of one, only its data plus own memberships', async () => {
-    const both = await createUser(db.admin);
-    await db.admin`insert into memberships (household_id, user_id, role)
-                   values (${a.household.id}, ${both.id}, 'member'),
-                          (${b.household.id}, ${both.id}, 'member')`;
-    const seen = await app.withHousehold(a.household.id, both.id, async (tx) => ({
-      memberships: (
-        await tx
-          .select({ householdId: memberships.householdId, userId: memberships.userId })
-          .from(memberships)
-      )
-        .map((m) => `${m.householdId}/${m.userId}`)
-        .sort(),
-      users: ids(await tx.select({ id: users.id }).from(users)),
-      audit: ids(await tx.select({ id: auditEvents.id }).from(auditEvents)),
-    }));
-    // Own membership in B is visible (choosing a household); B's other members are not.
-    expect(seen.memberships).toEqual(
-      [
-        `${a.household.id}/${a.admin.id}`,
-        `${a.household.id}/${a.member.id}`,
-        `${a.household.id}/${both.id}`,
-        `${b.household.id}/${both.id}`,
-      ].sort(),
+  it('[F1.2][B-2] in the context of one household nothing of the other one is visible', async () => {
+    // One account, at most one household (D22): separate people in A and in B.
+    for (const own of [a, b]) {
+      const newcomer = await createUser(db.admin);
+      await db.admin`insert into memberships (household_id, user_id, role)
+                     values (${own.household.id}, ${newcomer.id}, 'member')`;
+      const seen = await app.withHousehold(own.household.id, newcomer.id, async (tx) => ({
+        memberships: (
+          await tx
+            .select({ householdId: memberships.householdId, userId: memberships.userId })
+            .from(memberships)
+        )
+          .map((m) => `${m.householdId}/${m.userId}`)
+          .sort(),
+        users: ids(await tx.select({ id: users.id }).from(users)),
+        audit: ids(await tx.select({ id: auditEvents.id }).from(auditEvents)),
+      }));
+      const people = [own.admin.id, own.member.id, newcomer.id];
+      expect(seen.memberships).toEqual(people.map((id) => `${own.household.id}/${id}`).sort());
+      expect(seen.users).toEqual([...people].sort());
+      expect(seen.audit).toEqual([own.auditEventId]);
+      await db.admin`delete from memberships where user_id = ${newcomer.id}`;
+    }
+  });
+
+  /** Creates a household the way the API does (A-5). */
+  const newHousehold = (userId: string, name: string): Promise<string> =>
+    app.withNewHousehold(userId, async (tx, id) => {
+      await tx.insert(households).values({ id, name });
+      await tx.insert(memberships).values({ householdId: id, userId, role: 'admin' });
+      return id;
+    });
+  const membershipsOf = async (userId: string): Promise<number> => {
+    const [row] = await db.admin<{ n: number }[]>`
+      select count(*)::int as n from memberships where user_id = ${userId}`;
+    return row?.n ?? -1;
+  };
+
+  it('[F2.2][A-5] the database refuses a second household for the same account (D22)', async () => {
+    const taken = /duplicate key|unique constraint/;
+    for (const { id } of [a.admin, a.member]) {
+      expect(await errorOf(newHousehold(id, 'Drugi dom'))).toMatch(taken);
+      // Nor does the admin of another household pull the account in.
+      const pulled = as(
+        b,
+        'admin',
+      )((tx) =>
+        tx.insert(memberships).values({ householdId: b.household.id, userId: id, role: 'member' }),
+      );
+      expect(await errorOf(pulled)).toMatch(taken);
+      expect(await membershipsOf(id)).toBe(1);
+    }
+    const [left] = await db.admin<{ n: number }[]>`
+      select count(*)::int as n from households where name = 'Drugi dom'`;
+    expect(left?.n, 'half a household').toBe(0);
+  });
+
+  it('[F2.2][A-5] of two simultaneous households for one account the database keeps one (D22)', async () => {
+    const creator = await createUser(db.admin);
+    const results = await Promise.all(
+      ['Równoległy 1', 'Równoległy 2'].map((name) => errorOf(newHousehold(creator.id, name))),
     );
-    expect(seen.users).toEqual([a.admin.id, a.member.id, both.id].sort());
-    expect(seen.audit).toEqual([a.auditEventId]);
+    expect(results.filter((error) => error === '')).toHaveLength(1);
+    expect(results.filter((error) => /duplicate key|unique constraint/.test(error))).toHaveLength(
+      1,
+    );
+    expect(await membershipsOf(creator.id)).toBe(1);
   });
 
   it('[F1.2][A-7] a member cannot manage members, rename or delete the household', async () => {
@@ -1006,19 +1054,17 @@ describe('[F1.2][B-2] UPDATE and DELETE policies hold on their own', () => {
     );
   });
 
-  it('[F1.2][A-7] an admin of A who is a plain member of B has no admin rights in B from the context of A', async () => {
-    // Own membership and household B are visible here, so WHERE does not protect B.
-    await db.admin`insert into memberships (household_id, user_id, role)
-                   values (${b.household.id}, ${a.admin.id}, 'member')`;
+  it('[F1.2][A-7] an admin of A has no rights in B, even when naming it in WHERE', async () => {
+    // One account, at most one household (D22), so B is not even visible from the context of A.
     const before = await snapshot();
     const visible = await inA('admin', (tx) =>
       tx.select({ id: households.id }).from(households).where(eq(households.id, b.household.id)),
     );
-    expect(visible).toEqual([{ id: b.household.id }]);
+    expect(visible).toEqual([]);
 
     const inB = and(
       eq(memberships.householdId, b.household.id),
-      eq(memberships.userId, a.admin.id),
+      eq(memberships.userId, b.member.id),
     );
     await inA('admin', (tx) => tx.update(memberships).set({ role: 'admin' }).where(inB));
     await inA('admin', (tx) => tx.delete(memberships).where(inB));
@@ -1044,5 +1090,171 @@ describe('[F1.2][B-2] UPDATE and DELETE policies hold on their own', () => {
     expect(await forge('member', a.admin.id)).toMatch(/row-level security/);
     expect(await forge('admin', a.member.id)).toMatch(/row-level security/);
     expect(await snapshot()).toEqual(before);
+  });
+});
+
+describe('[F2.1][B-2] registration, the right to create a household and login counters', () => {
+  const getDb = useTestDatabase((created) => migrate(created.owner));
+  let db: TestDatabase;
+  let app: Database;
+  let a: HouseholdFixture;
+  let b: HouseholdFixture;
+  beforeAll(() => {
+    db = getDb();
+    app = createDatabase(db.app);
+  });
+  beforeEach(async () => {
+    ({ a, b } = await twoHouseholds(db.admin));
+  });
+
+  const grants = async (): Promise<string[]> =>
+    (await db.admin<{ user_id: string }[]>`select user_id from household_grants`)
+      .map((row) => row.user_id)
+      .sort();
+  const counters = async (): Promise<string[]> =>
+    (
+      await db.admin<{ line: string }[]>`
+        select encode(key_hash, 'hex') || '=' || failures as line from login_attempts`
+    )
+      .map((row) => row.line)
+      .sort();
+  const codes = async (): Promise<string[]> =>
+    (
+      await db.admin<{ hash: string }[]>`
+        select encode(code_hash, 'hex') as hash from founder_codes`
+    )
+      .map((row) => row.hash)
+      .sort();
+
+  /** Contexts of somebody signed in; the admin of a household is the strongest. */
+  const signedIn = (): Record<string, <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>> => ({
+    'household admin': (fn) => app.withHousehold(a.household.id, a.admin.id, fn),
+    'new household': (fn) => app.withNewHousehold(a.admin.id, fn),
+    user: (fn) => app.withUser(a.admin.id, fn),
+  });
+
+  it('[F2.2][A-5] only a registration gives the right to create a household', async () => {
+    await db.admin`delete from household_grants where user_id = ${a.admin.id}`;
+    const before = await grants();
+    const contexts = {
+      ...signedIn(),
+      // The account exists already, so its login context must not give the right again.
+      login: <T>(fn: (tx: Tx) => Promise<T>) => app.withLogin(a.admin.username, fn),
+      session: <T>(fn: (tx: Tx) => Promise<T>) => app.withSession(a.sessions.admin.tokenHash, fn),
+    };
+    for (const [name, run] of Object.entries(contexts)) {
+      const error = await errorOf(
+        run((tx) => tx.insert(householdGrants).values({ userId: a.admin.id })),
+      );
+      expect(error, name).toMatch(/row-level security/);
+    }
+    expect(await grants()).toEqual(before);
+  });
+
+  it('[F2.2][A-5] a user sees and uses up only their own right, also without WHERE', async () => {
+    for (const [name, run] of Object.entries(signedIn())) {
+      const seen = await run((tx) =>
+        tx.select({ id: householdGrants.userId }).from(householdGrants),
+      );
+      expect(seen, name).toEqual([{ id: a.admin.id }]);
+    }
+    const before = await grants();
+    await app.withHousehold(a.household.id, a.admin.id, (tx) => tx.delete(householdGrants));
+    expect(await grants()).toEqual(before.filter((id) => id !== a.admin.id));
+  });
+
+  it('[F2.1][A-1] a registration sees its own code and account, and uses up only that code', async () => {
+    const [own, other] = [await createFounderCode(db.admin), await createFounderCode(db.admin)];
+    const username = `nowy${randomBytes(4).toString('hex')}`;
+    const before = await codes();
+    const created = await app.withRegistration(username, own, async (tx, id) => {
+      const seen = {
+        codes: (await tx.select().from(founderCodes)).map((row) => row.codeHash.toString('hex')),
+        users: await tx.select().from(users),
+        households: await tx.select().from(households),
+        sessions: await tx.select().from(sessions),
+      };
+      await tx.delete(founderCodes);
+      await tx.insert(users).values({ id, username, displayName: 'Nowy' });
+      await tx.insert(householdGrants).values({ userId: id });
+      return { id, seen };
+    });
+    expect(created.seen).toEqual({
+      codes: [own.toString('hex')],
+      users: [],
+      households: [],
+      sessions: [],
+    });
+    expect(await codes()).toEqual(before.filter((hash) => hash !== own.toString('hex')));
+    expect(await codes()).toContain(other.toString('hex'));
+    expect(await grants()).toContain(created.id);
+
+    // Naming an existing account does not make it possible to change it.
+    const again = await errorOf(
+      app.withRegistration(a.admin.username, other, (tx) =>
+        tx.insert(householdGrants).values({ userId: a.admin.id }),
+      ),
+    );
+    expect(again).toMatch(/row-level security/);
+    const hash = randomBytes(8).toString('hex');
+    await app.withRegistration(a.admin.username, other, (tx) =>
+      tx.update(userCredentials).set({ passwordHash: hash }),
+    );
+    const [changed] = await db.admin<{ n: number }[]>`
+      select count(*)::int as n from user_credentials where password_hash = ${hash}`;
+    expect(changed?.n).toBe(0);
+  });
+
+  it('[F2.1][A-1] a registration that fails gives the code back', async () => {
+    const code = await createFounderCode(db.admin);
+    const error = await errorOf(
+      app.withRegistration(a.admin.username, code, async (tx, id) => {
+        await tx.delete(founderCodes);
+        await tx.insert(users).values({ id, username: a.admin.username, displayName: 'Drugi' });
+      }),
+    );
+    expect(error).toMatch(/duplicate key/);
+    expect(await codes()).toContain(code.toString('hex'));
+  });
+
+  it('[F2.1][A-2] the login context sees, changes and deletes only the counter of that login', async () => {
+    const key = (fixture: HouseholdFixture): string =>
+      createHash('sha256').update(fixture.member.username).digest('hex');
+    const seen = await app.withLogin(a.member.username, (tx) => tx.select().from(loginAttempts));
+    expect(seen.map((row) => row.keyHash.toString('hex'))).toEqual([key(a)]);
+
+    // Without WHERE only the UPDATE and DELETE policies apply.
+    const before = await counters();
+    expect(before).toContain(`${key(b)}=3`);
+    await app.withLogin(a.member.username, (tx) => tx.update(loginAttempts).set({ failures: 0 }));
+    expect(await counters()).toEqual(
+      before.map((line) => line.replace(`${key(a)}=3`, `${key(a)}=0`)).sort(),
+    );
+    await app.withLogin(a.member.username, (tx) => tx.delete(loginAttempts));
+    expect(await counters()).toEqual(before.filter((line) => !line.startsWith(key(a))));
+
+    const foreign = await errorOf(
+      app.withLogin(a.member.username, (tx) =>
+        tx
+          .insert(loginAttempts)
+          .values({ keyHash: randomBytes(32), failures: 5, lastFailureAt: new Date() }),
+      ),
+    );
+    expect(foreign).toMatch(/row-level security/);
+  });
+
+  it('[F2.1][A-2] nobody signed in can clear a counter, except one that is over a day old', async () => {
+    const old = await createLoginAttempts(
+      db.admin,
+      `dawny${randomBytes(4).toString('hex')}`,
+      new Date(Date.now() - 25 * 60 * 60 * 1000),
+    );
+    const fresh = (await counters()).filter((line) => !line.startsWith(old.toString('hex')));
+    for (const [name, run] of Object.entries(signedIn())) {
+      expect(await run((tx) => tx.select().from(loginAttempts)), name).toEqual([]);
+      await run((tx) => tx.update(loginAttempts).set({ failures: 0 }));
+      await run((tx) => tx.delete(loginAttempts));
+      expect(await counters(), name).toEqual(fresh);
+    }
   });
 });

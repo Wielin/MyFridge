@@ -229,7 +229,7 @@ describe('[F2.1][B-2] founder codes under RLS', () => {
     }
   });
 
-  it('[F2.1][B-2] the founder code context creates only its own code and changes or deletes none', async () => {
+  it('[F2.1][B-2] the founder code context creates and uses up only its own code and changes none', async () => {
     const hash = await createFounderCode(db.admin);
     const before = await allCodes();
     const other = await errorOf(
@@ -238,15 +238,21 @@ describe('[F2.1][B-2] founder codes under RLS', () => {
       ),
     );
     expect(other).toMatch(/row-level security/);
-    for (const statement of [
-      sql`update founder_codes set expires_at = now() + interval '10 years'`,
-      sql`delete from founder_codes`,
-    ]) {
-      expect(await errorOf(app.withFounderCode(hash, (tx) => tx.execute(statement)))).toMatch(
-        /permission denied/,
-      );
-    }
+    const extend = sql`update founder_codes set expires_at = now() + interval '10 years'`;
+    expect(await errorOf(app.withFounderCode(hash, (tx) => tx.execute(extend)))).toMatch(
+      /permission denied/,
+    );
     expect(await allCodes()).toEqual(before);
+
+    // Using a code deletes it; without WHERE only the DELETE policy protects the other codes.
+    expect(before.length).toBeGreaterThan(1);
+    const deleted = await app.withFounderCode(hash, (tx) => tx.delete(founderCodes));
+    expect(deleted.count).toBe(1);
+    const left = (await allCodes()).map(({ row }) => row);
+    expect(left).toEqual(
+      before.map(({ row }) => row).filter((row) => !row.includes(hash.toString('hex'))),
+    );
+    expect(left).toHaveLength(before.length - 1);
   });
 
   it('[F2.1][A-1] the database itself refuses a code valid for more than 24 hours or post-dated', async () => {

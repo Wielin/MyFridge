@@ -8,7 +8,7 @@
   "scripts": {
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
-    "typecheck": "tsc -p tsconfig.json && tsc -p apps/api/tsconfig.build.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/api/tsconfig.build.json --noEmit && tsc -p packages/schemas/tsconfig.build.json --noEmit",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:infra": "vitest run --config vitest.infra.config.ts",

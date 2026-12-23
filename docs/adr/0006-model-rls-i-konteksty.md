@@ -21,17 +21,18 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
    `user_credentials` i `sessions`. Rola właściciela też podlega politykom i bez kontekstu widzi
    0 wierszy; jedyny wyjątek to odczyt i usuwanie wpisów audytu starszych niż 90 dni (D-4, F6.1).
    Polityki są przypisane do konkretnych ról (`to myfridge_app`).
-2. **Sześć kontekstów, jeden moduł** (`apps/api/src/db/context.ts`), każdy to jedna transakcja z
+2. **Siedem kontekstów, jeden moduł** (`apps/api/src/db/context.ts`), każdy to jedna transakcja z
    ustawieniami lokalnymi:
 
-   | Kontekst                         | Ustawienia                                                  | Widać i wolno                                                                                        |
-   | -------------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-   | `withHousehold(household, user)` | `app.household_id`, `app.user_id`, `app.household_role`     | dane gospodarstwa, jego członkowie i ich konta (bez hashy haseł), własne sesje; admin więcej (pkt 3) |
-   | `withNewHousehold(user)`         | nowy losowy `app.household_id`, rola `admin`, `app.user_id` | utworzenie gospodarstwa i własnego członkostwa admina (A-5)                                          |
-   | `withUser(user)`                 | `app.user_id`                                               | własne konto, własne członkostwa i ich gospodarstwa (wybór gospodarstwa), bez zmian członkostw       |
-   | `withLogin(username)`            | `app.login_username`                                        | dokładnie jedno konto o tym loginie i jego hash (sprawdzenie hasła, rejestracja)                     |
-   | `withSession(tokenHash)`         | `app.session_token_hash` (SHA-256)                          | dokładnie jedna sesja o tym hashu (odczyt, przedłużenie, wylogowanie)                                |
-   | `withFounderCode(codeHash)`      | `app.founder_code_hash` (SHA-256)                           | dokładnie jeden kod założyciela o tym hashu (utworzenie w CLI, odczyt), dodany w F2.1                |
+   | Kontekst                               | Ustawienia                                                               | Widać i wolno                                                                                        |
+   | -------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+   | `withHousehold(household, user)`       | `app.household_id`, `app.user_id`, `app.household_role`                  | dane gospodarstwa, jego członkowie i ich konta (bez hashy haseł), własne sesje; admin więcej (pkt 3) |
+   | `withNewHousehold(user)`               | nowy losowy `app.household_id`, rola `admin`, `app.user_id`              | utworzenie gospodarstwa i własnego członkostwa admina (A-5)                                          |
+   | `withUser(user)`                       | `app.user_id`                                                            | własne konto, własne członkostwa i ich gospodarstwa (wybór gospodarstwa), bez zmian członkostw       |
+   | `withLogin(username)`                  | `app.login_username`                                                     | dokładnie jedno konto o tym loginie i jego hash (sprawdzenie hasła, rejestracja)                     |
+   | `withSession(tokenHash)`               | `app.session_token_hash` (SHA-256)                                       | dokładnie jedna sesja o tym hashu (odczyt, przedłużenie, wylogowanie)                                |
+   | `withFounderCode(codeHash)`            | `app.founder_code_hash` (SHA-256)                                        | dokładnie jeden kod założyciela o tym hashu (utworzenie w CLI, odczyt), dodany w F2.1                |
+   | `withRegistration(username, codeHash)` | `app.login_username`, `app.founder_code_hash`, nowy losowy `app.user_id` | nowe konto, jego hash i prawo do gospodarstwa oraz zużycie tego kodu, w jednej transakcji (F2.1)     |
 
 3. **Członkostwo i rola są sprawdzane w bazie.** `withHousehold` w tej samej transakcji czyta
    członkostwo pary (gospodarstwo, użytkownik); brak wiersza kończy się `NotAMemberError` przed
@@ -88,8 +89,9 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
 - Odmowa w środku transakcji przerywa całą jednostkę pracy; API traktuje ją jako błąd całej
   operacji. `INSERT ... RETURNING` wymaga, żeby nowy wiersz był widoczny w tym samym kontekście.
 - Admin widzi hashe tokenów sesji członków swojego gospodarstwa (potrzebne do A-8); hash nie
-  pozwala się zalogować. Jeśli ktoś należy do dwóch gospodarstw, admin jednego z nich może
-  zakończyć także jego sesje używane w drugim. Przy 1–2 gospodarstwach to ryzyko akceptujemy.
+  pozwala się zalogować. Konto należy najwyżej do jednego gospodarstwa (D22), czego pilnuje
+  ograniczenie `memberships_one_household` w bazie (F2.2), więc admin nie sięga przez wspólną osobę
+  do drugiego gospodarstwa.
 - Linter wychwytuje typowe pomyłki, nie celowe obejście: nazwę ustawienia sklejoną z kawałków
   i podaną jako parametr szablonu `sql` w zwykłym zapytaniu można przemycić. To ryzyko
   szczątkowe, pilnowane przeglądem kodu; model zagrożeń nie zakłada złośliwego programisty.
@@ -108,6 +110,13 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
   więc żaden kontekst żądania, także admina gospodarstwa, nie wypisze ani nie utworzy kodów. Nie
   chroni to przed błędem, w którym API samo wywoła `withFounderCode` z wymyślonym hashem: tworzenie
   kodów należy wyłącznie do CLI. `myfridge_app` nie ma prawa `UPDATE`, a baza odrzuca
-  ważność ponad 24 h i cudzy czas utworzenia, więc kodu nie da się przedłużyć; zużycie kodu dojdzie razem z rejestracją (F2.1, blok A2).
+  ważność ponad 24 h i cudzy czas utworzenia, więc kodu nie da się przedłużyć. Zużycie kodu to jego
+  usunięcie: z dwóch równoległych transakcji wiersz znajduje jedna.
+- **Prawo do gospodarstwa (F2.1, D20):** `household_grants` ma wiersz dla konta założonego kodem.
+  Polityka pozwala go dodać tylko w transakcji, w której powstaje konto, więc zalogowana osoba nie
+  nada prawa sobie ani innym. `withNewHousehold` przyjmuje opcjonalnie hash kodu dla konta bez prawa.
+- **Liczniki logowań (F2.1, A-2):** `login_attempts` widzi i zmienia tylko kontekst logowania danego
+  loginu. Każdy kontekst może natomiast usunąć liczniki starsze niż doba, żeby zgadywanie loginów nie
+  zapełniło tabeli.
 - Migracje z danymi jako `myfridge_owner` też podlegają politykom; będą wymagały własnej polityki
   albo opisanego wyjątku.

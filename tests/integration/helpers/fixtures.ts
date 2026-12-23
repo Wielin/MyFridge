@@ -94,6 +94,24 @@ export async function createFounderCode(admin: Sql): Promise<Buffer> {
   return codeHash;
 }
 
+/** The right to create a household (D-F2-3), as registration gives it. */
+export async function createHouseholdGrant(admin: Sql, userId: string): Promise<void> {
+  await admin`insert into household_grants (user_id) values (${userId})`;
+}
+
+/** A counter of failed logins (A-2); returns its key. */
+export async function createLoginAttempts(
+  admin: Sql,
+  username: string,
+  lastFailureAt: Date = new Date(),
+): Promise<Buffer> {
+  const keyHash = createHash('sha256').update(username).digest();
+  await admin`
+    insert into login_attempts (key_hash, failures, last_failure_at)
+    values (${keyHash}, 3, ${lastFailureAt})`;
+  return keyHash;
+}
+
 export interface HouseholdFixture {
   household: HouseholdRow;
   admin: UserRow;
@@ -108,6 +126,10 @@ async function household(admin: Sql, label: string): Promise<HouseholdFixture> {
   const member = await createUser(admin, { username: uniqueName(`member${label}`) });
   await addMember(admin, row.id, householdAdmin.id, 'admin');
   await addMember(admin, row.id, member.id, 'member');
+  for (const { id, username } of [householdAdmin, member]) {
+    await createHouseholdGrant(admin, id);
+    await createLoginAttempts(admin, username);
+  }
   return {
     household: row,
     admin: householdAdmin,
@@ -120,7 +142,10 @@ async function household(admin: Sql, label: string): Promise<HouseholdFixture> {
   };
 }
 
-/** Households A and B, each with an admin, a member, their sessions and one audit event. */
+/**
+ * Households A and B, each with an admin, a member, their sessions, rights to create a household,
+ * login counters and one audit event.
+ */
 export async function twoHouseholds(
   admin: Sql,
 ): Promise<{ a: HouseholdFixture; b: HouseholdFixture }> {

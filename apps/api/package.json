@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "files": [
+    "data",
     "dist",
     "migrations"
   ],
@@ -15,6 +16,8 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "@myfridge/schemas": "workspace:*",
+    "@node-rs/argon2": "2.2.2",
     "drizzle-orm": "0.45.4",
     "fastify": "5.12.8",
     "postgres": "4.3.0"

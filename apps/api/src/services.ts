@@ -1,0 +1,129 @@
+// What the routes share: the database, the clock and the password check with its limits.
+import { createHash, randomBytes } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import type { FastifyRequest } from 'fastify';
+import type { Database, Tx } from './db/context.ts';
+import { auditEvents, loginAttempts, userCredentials } from './db/schema.ts';
+import { tooMany, unauthorized } from './errors.ts';
+import { AddressAttempts, countAttempt, type Attempt } from './limits.ts';
+import { normalizePassword, type PasswordHasher } from './password.ts';
+import type { Session } from './sessions.ts';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Set by app.ts before the handler of every route that is not public. */
+    session: Session | null;
+  }
+}
+
+/** The session of a request; a route that is not public always has one. */
+export function sessionOf(request: FastifyRequest): Session {
+  if (request.session === null) throw unauthorized();
+  return request.session;
+}
+
+export type AuditEvent =
+  | 'auth.registered'
+  | 'auth.login_succeeded'
+  | 'auth.login_failed'
+  | 'auth.logged_out'
+  | 'auth.password_changed'
+  | 'household.created'
+  | 'household.renamed';
+
+/** Identifiers and the event type only (D-4). No RETURNING: the app cannot read some of them. */
+export async function audit(
+  tx: Tx,
+  eventType: AuditEvent,
+  who: { actorUserId?: string; householdId?: string } = {},
+): Promise<void> {
+  await tx.insert(auditEvents).values({ eventType, ...who });
+}
+
+/** The account whose password was right, with the hash it was checked against. */
+export interface Verified {
+  userId: string;
+  passwordHash: string;
+}
+
+export interface Services {
+  database: Database;
+  now: () => Date;
+  passwords: PasswordHasher;
+  passwordCheck: PasswordCheck;
+}
+
+/**
+ * The one place that checks a password, so that every check is limited per account and per
+ * address (A-2) and costs the same whether the account exists or not (ZN6).
+ */
+export class PasswordCheck {
+  readonly #database: Database;
+  readonly #passwords: PasswordHasher;
+  readonly #now: () => Date;
+  readonly #addresses = new AddressAttempts();
+  /** Verified for accounts that do not exist; nobody knows its password. */
+  #decoy: Promise<string> | undefined;
+
+  constructor(database: Database, passwords: PasswordHasher, now: () => Date) {
+    this.#database = database;
+    this.#passwords = passwords;
+    this.#now = now;
+  }
+
+  /** Prepared at the start, or the first unknown account would take longer to answer. */
+  async prepare(): Promise<void> {
+    this.#decoy ??= this.#passwords.hash(randomBytes(32).toString('base64url'));
+    await this.#decoy;
+  }
+
+  /** Undefined: wrong password or no such account. Throws 429 when the limit is reached. */
+  async verify(username: string, password: string, ip: string): Promise<Verified | undefined> {
+    const now = this.#now();
+    const byAddress = this.#addresses.count(ip, now);
+    if (!byAddress.allowed) throw tooMany('too_many_attempts', byAddress.retryAfterSeconds);
+
+    const { attempt, account } = await this.#database.withLogin(username, async (tx) => ({
+      attempt: await countAccountAttempt(tx, username, now),
+      // The login context sees at most this one account.
+      account: (await tx.select().from(userCredentials))[0],
+    }));
+    if (!attempt.allowed) {
+      // No password was checked, so this is not a failure of the address.
+      this.#addresses.takeBack(ip);
+      throw tooMany('too_many_attempts', attempt.retryAfterSeconds);
+    }
+
+    await this.prepare();
+    const encoded = account?.passwordHash ?? (await this.#decoy) ?? '';
+    const matches = await this.#passwords.verify(encoded, normalizePassword(password));
+    if (!matches || account === undefined) return undefined;
+
+    this.#addresses.takeBack(ip);
+    // Without WHERE: the policy leaves the counter of this account and the ones over a day old.
+    await this.#database.withLogin(username, (tx) => tx.delete(loginAttempts));
+    return { userId: account.userId, passwordHash: account.passwordHash };
+  }
+}
+
+/** Counts in the database, one attempt at a time per account; needs the login context. */
+async function countAccountAttempt(tx: Tx, username: string, now: Date): Promise<Attempt> {
+  const keyHash = createHash('sha256').update(username).digest();
+  // The row exists before it is locked, so that two first attempts wait for each other too.
+  await tx
+    .insert(loginAttempts)
+    .values({ keyHash, failures: 0, lastFailureAt: now, blockedUntil: null })
+    .onConflictDoNothing();
+  const own = eq(loginAttempts.keyHash, keyHash);
+  const [row] = await tx.select().from(loginAttempts).where(own).for('update');
+  const attempt = countAttempt(row, now);
+  if (!attempt.allowed) return attempt;
+  if (row !== undefined) await tx.update(loginAttempts).set(attempt.counted).where(own);
+  // A successful login has just deleted the row between the two statements.
+  else
+    await tx
+      .insert(loginAttempts)
+      .values({ keyHash, ...attempt.counted })
+      .onConflictDoNothing();
+  return attempt;
+}

@@ -270,6 +270,15 @@ describe('[F2.1] database roles and one-off migrations (B-2, B-9, ADR 0005)', ()
   });
 });
 
+describe('[F2.1] settings of the API (B-5, ZN2)', () => {
+  it('[F2.1][B-5] the API gets its origin and the address of the reverse proxy from .env, both required', () => {
+    const env = Object.fromEntries(envEntries(service('api')));
+    // Without a default: a guess would switch off the Origin check or the limit per IP.
+    expect(env.APP_ORIGIN).toMatch(/^\$\{APP_ORIGIN:\?[^}]+\}$/);
+    expect(env.TRUSTED_PROXY).toMatch(/^\$\{TRUSTED_PROXY:\?[^}]+\}$/);
+  });
+});
+
 describe('secrets come from the root .env (B-9)', () => {
   const root = parse(repoFile('compose.yaml')) as RootCompose;
 
@@ -357,11 +366,12 @@ describe('web nginx config: what the browser gets through the proxy (B-6, B-10)'
     expect(directives('proxy_pass')).toEqual(['http://api:3000/']);
   });
 
-  it('[F0.4][B-6] passes on the scheme and client address the proxy set, not its own', () => {
-    // $scheme here is plain http and $remote_addr is the proxy, so both come from its headers.
+  it('[F2.1][A-2] passes on the scheme the proxy set and appends its own peer to X-Forwarded-For', () => {
+    // $scheme here is plain http, so the scheme comes from the header. The peer of web is
+    // appended: the API then sees whether the request came through the reverse proxy (ZN2).
     const headers = directives('proxy_set_header');
     expect(headers).toContain('X-Forwarded-Proto $http_x_forwarded_proto');
-    expect(headers).toContain('X-Forwarded-For $http_x_forwarded_for');
+    expect(headers).toContain('X-Forwarded-For $proxy_add_x_forwarded_for');
     expect(headers.join('\n')).not.toMatch(/X-Forwarded-Proto \$scheme/);
   });
 });

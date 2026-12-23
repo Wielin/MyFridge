@@ -4,7 +4,8 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
-    include: ['tests/integration/**/*.test.ts'],
+    // tests/security/api: security tests of the API (PLAN §0), on the same real database.
+    include: ['tests/integration/**/*.test.ts', 'tests/security/api/**/*.test.ts'],
     globalSetup: ['tests/integration/global-setup.ts'],
     testTimeout: 30_000,
     hookTimeout: 90_000,

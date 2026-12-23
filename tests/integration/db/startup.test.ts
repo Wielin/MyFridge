@@ -6,6 +6,13 @@ import { migrate } from '../../../apps/api/src/db/migrate.ts';
 import { useTestDatabase, type TestDatabase } from '../helpers/db.ts';
 import { pgEnv, runEntryPoint } from '../helpers/process.ts';
 
+/** Settings of the API that have nothing to do with the database. */
+const API_ENV = {
+  PORT: '0',
+  APP_ORIGIN: 'https://fridge.example',
+  TRUSTED_PROXY: '192.0.2.10',
+};
+
 const password = (): string => randomBytes(18).toString('base64url');
 
 describe('[F2.1] one-off database setup fails closed (B-2, B-9)', () => {
@@ -102,7 +109,7 @@ describe('[F2.1] the application connects only as myfridge_app (B-2, B-9)', () =
         ['index.ts', []],
         ['cli.ts', ['founder-code']],
       ] as const) {
-        const result = await runEntryPoint(script, { ...pgEnv(url), PORT: '0' }, [...args]);
+        const result = await runEntryPoint(script, { ...pgEnv(url), ...API_ENV }, [...args]);
         const label = `${script} as ${role}`;
         expect(result.status, label).toBeGreaterThan(0);
         expect(`${result.stdout}${result.stderr}`, label).toMatch(/must connect as myfridge_app/);
@@ -127,11 +134,21 @@ describe('[F2.1] the application connects only as myfridge_app (B-2, B-9)', () =
   });
 
   it('[F2.1][B-9] the API stops on a wrong database password and does not log it', async () => {
-    const env = { ...pgEnv(db.urls.app), PGPASSWORD: password(), PORT: '0' };
+    const env = { ...pgEnv(db.urls.app), ...API_ENV, PGPASSWORD: password() };
     const result = await runEntryPoint('index.ts', env);
     const output = `${result.stdout}${result.stderr}`;
     expect(result.status).toBeGreaterThan(0);
     expect(output).toMatch(/password authentication failed/);
     expect(output).not.toContain(env.PGPASSWORD);
+  });
+
+  it('[F2.1][B-5] the API does not start without its origin or the address of the reverse proxy', async () => {
+    // Guessing either one would switch off the Origin check or the limit per IP (ZN2).
+    for (const name of ['APP_ORIGIN', 'TRUSTED_PROXY']) {
+      const env = { ...pgEnv(db.urls.app), ...API_ENV, [name]: '' };
+      const result = await runEntryPoint('index.ts', env);
+      expect(result.status, name).toBeGreaterThan(0);
+      expect(`${result.stdout}${result.stderr}`, name).toContain(`${name} is not set`);
+    }
   });
 });

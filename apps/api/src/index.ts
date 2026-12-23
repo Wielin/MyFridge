@@ -1,13 +1,20 @@
 // Process entry point: connects to the database as myfridge_app (PLAN F2.1), then listens on all
 // interfaces inside the container network.
 import { buildApp } from './app.ts';
+import { readConfig } from './config.ts';
 import { openDatabase } from './db/connection.ts';
 
-const port = Number(process.env.PORT ?? 3000);
-const app = buildApp({ logger: true });
-const db = await openDatabase().catch((error: unknown) => {
+async function start() {
+  const { port, ...settings } = readConfig(process.env);
+  const db = await openDatabase();
+  return { port, db, app: buildApp({ ...settings, database: db.database, logger: true }) };
+}
+
+const { port, db, app } = await start().catch((error: unknown) => {
   // The message only: driver errors carry connection details.
-  app.log.fatal(`database: ${error instanceof Error ? error.message : 'unknown error'}`);
+  console.error(
+    `the API cannot start: ${error instanceof Error ? error.message : 'unknown error'}`,
+  );
   process.exit(1);
 });
 

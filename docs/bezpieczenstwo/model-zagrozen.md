@@ -232,7 +232,8 @@ zużyciu już zużytego (Z-4, D7), deduplikacja paragonu (R-9), cofnięcie tylko
 
 Duże ciała żądań, zalew żądań, ciężkie operacje na małej VM. **Wpływ:** niedostępność usługi.
 **Zabezpieczenia:** limit ciała 64 KiB w `web` i w API, limity pamięci i procesów kontenerów
-(B-8, B-10), limity szkicu (R-5), rate limiting API (F2.1).
+(B-8, B-10), limity szkicu (R-5), najwyżej 300 żądań na minutę z jednego adresu i 4 równoległe
+obliczenia Argon2id (F2.1).
 
 ### ZM12: Wyciek w powiadomieniach i logach
 
@@ -261,14 +262,15 @@ aplikacja ufa tym nagłówkom tylko od znanego hopu (ZN2, F2.1).
 
 ### ZN2: Podszycie lub utrata adresu klienta (X-Forwarded-For)
 
-Łańcuch to reverse proxy → `web` → `api`. Gniazdo `api` widzi adres kontenera `web`, a `web` przekazuje
-`X-Forwarded-For` bez zmian. Przy `trustProxy: false` (stan obecny) wszyscy klienci mają w API ten sam
-adres, więc limit prób per IP (A-2) staje się jednym globalnym limitem. Po zaufaniu złemu hopowi
-lewy wpis `X-Forwarded-For` jest podrabialny. **Wpływ:** jeden atakujący blokuje logowanie wszystkim
+Łańcuch to reverse proxy → `web` → `api`. Gniazdo `api` widzi adres kontenera `web`, a gniazdo `web`
+adres reverse proxy. Bez zaufania obu hopom wszyscy klienci mieliby w API ten sam adres, więc limit
+prób per IP (A-2) stałby się jednym globalnym limitem. Po zaufaniu złemu hopowi lewy wpis
+`X-Forwarded-For` jest podrabialny. **Wpływ:** jeden atakujący blokuje logowanie wszystkim
 (DoS) albo omija limit per IP podając cudzy adres. **Zabezpieczenia (F2.1):** `web` dopisuje adres
-nadawcy (`$proxy_add_x_forwarded_for`), API ufa wyłącznie adresowi `web` i bierze skrajnie prawy
-niezaufany wpis; test z podrobionym lewym wpisem `X-Forwarded-For`. Limit per konto (A-2) działa
-niezależnie od adresu.
+nadawcy (`$proxy_add_x_forwarded_for`), a API ufa dokładnie dwóm hopom: `web` (sąsiad w sieci `internal`, której usługi uznajemy za własne) i reverse proxy o adresie z `TRUSTED_PROXY`, po czym bierze skrajnie prawy niezaufany
+wpis. Kto ominie reverse proxy, jest liczony po własnym adresie. Zły `TRUSTED_PROXY` nie otwiera
+obejścia, tylko daje jeden wspólny limit. Limit per konto (A-2) działa niezależnie od adresu.
+**Ryzyko szczątkowe:** kto zna login, może go blokować, najwyżej na 15 minut na raz.
 
 ### ZN3: Dowolny nagłówek Host w linkach
 
@@ -338,7 +340,8 @@ widzi (B-2). Po utracie klucza nikt z TOTP się nie zaloguje. Wyciek klucza raze
 sekrety TOTP, więc drugi składnik przestaje chronić. **Zabezpieczenia:** kod ma 256 bitów losowości,
 w bazie jest tylko jego hash SHA-256, logi go nie zawierają, a baza odrzuca ważność dłuższą niż
 24 h. Kodów nie da się wypisać, a konteksty gospodarstwa, konta, logowania i sesji nie mają do nich
-dostępu (RLS). Zużycie i wygaśnięcie sprawdzi rejestracja (F2.1, blok A2). **Ryzyko szczątkowe:** to,
+dostępu (RLS). Rejestracja sprawdza wygaśnięcie i kasuje kod w tej samej transakcji, w której powstaje
+konto, więc z dwóch równoległych użyć udaje się jedno. **Ryzyko szczątkowe:** to,
 że kody tworzy wyłącznie CLI, jest regułą kodu, nie bazy, bo CLI i API łączą się tą samą rolą;
 przejęty proces API mógłby utworzyć kod (ADR 0006). **Planowane dla klucza TOTP (F2.3, F2.5):** klucz
 tylko w zmiennej usługi `api` (B-9), osobno od kopii bazy (D-3), a po jego utracie dostęp przywraca

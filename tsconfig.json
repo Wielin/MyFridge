@@ -6,5 +6,12 @@
     "checkJs": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["*.ts", "*.js", "tests/**/*.ts", "infra/**/*.ts", "apps/*/src/**/*.ts"]
+  "include": [
+    "*.ts",
+    "*.js",
+    "tests/**/*.ts",
+    "infra/**/*.ts",
+    "apps/*/src/**/*.ts",
+    "packages/*/src/**/*.ts"
+  ]
 }

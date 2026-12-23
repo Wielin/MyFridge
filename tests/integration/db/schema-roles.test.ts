@@ -20,7 +20,9 @@ import { roleProblems } from '../helpers/role-check.ts';
 const TABLES = [
   'audit_events',
   'founder_codes',
+  'household_grants',
   'households',
+  'login_attempts',
   'memberships',
   'sessions',
   'user_credentials',
@@ -262,8 +264,11 @@ describe('[F1.1][B-2] database roles', () => {
       user_credentials: readWrite,
       // D-4: the audit log is append-only for the application.
       audit_events: ['INSERT', 'SELECT'],
-      // D20 (F2.1, block A1): codes are created and looked up; using one comes in block A2.
-      founder_codes: ['INSERT', 'SELECT'],
+      // D20: codes are created, looked up and used up (deleted); never changed.
+      founder_codes: readWrite,
+      // D-F2-3: given at registration, used up when a household is created; never changed.
+      household_grants: readWrite,
+      login_attempts: readWrite,
       schema_migrations: [],
     });
 
@@ -288,6 +293,7 @@ describe('[F1.1][B-2] database roles', () => {
     }
     expect(columns).toEqual({
       households: ['name'],
+      login_attempts: ['blocked_until', 'failures', 'last_failure_at'],
       memberships: ['role'],
       sessions: ['expires_at', 'last_seen_at'],
       user_credentials: ['password_hash', 'updated_at'],

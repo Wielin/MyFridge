@@ -7,6 +7,7 @@
 // password), so it never reads the developer's .env or touches a running development stack,
 // and removes everything afterwards. TLS ends at an external reverse proxy (ADR 0004), so this
 // suite checks web as the proxy sees it: plain HTTP on the published port.
+import { setTimeout as pause } from 'node:timers/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,6 +36,8 @@ const fromEnvFile = new Set([
   'MYFRIDGE_APP_PASSWORD',
   'WEB_BIND',
   'WEB_PORT',
+  'APP_ORIGIN',
+  'TRUSTED_PROXY',
 ]);
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !fromEnvFile.has(name)),
@@ -111,13 +114,17 @@ function inspect(service: string): Inspect {
   return first;
 }
 
-beforeAll(() => {
+const appOrigin = 'https://fridge.example';
+
+function writeEnvFile(trustedProxy: string): void {
   writeFileSync(
     envFile,
     [
       `POSTGRES_PASSWORD=${dbPassword}`,
       `MYFRIDGE_OWNER_PASSWORD=${ownerPassword}`,
       `MYFRIDGE_APP_PASSWORD=${appPassword}`,
+      `APP_ORIGIN=${appOrigin}`,
+      `TRUSTED_PROXY=${trustedProxy}`,
       // Empty on purpose: the default must be loopback, never all interfaces.
       'WEB_BIND=',
       `WEB_PORT=${String(webPort)}`,
@@ -125,6 +132,11 @@ beforeAll(() => {
     ].join('\n'),
     { mode: 0o600 },
   );
+}
+
+beforeAll(() => {
+  // A documentation address; the accounts block below sets the real one.
+  writeEnvFile('192.0.2.10');
   compose(['up', '-d', '--build', '--wait', '--wait-timeout', '180']);
 }, 600_000);
 
@@ -348,6 +360,121 @@ describe('[F2.1] database of the stack: roles, migrations, connection (B-2, ADR 
     for (const secret of [code, dbPassword, ownerPassword, appPassword]) {
       expect(logs.includes(secret), 'secret in the container logs').toBe(false);
     }
+  });
+});
+
+describe('[F2.1] accounts through web, with the reverse proxy on the same machine', () => {
+  // This process plays a reverse proxy on the Docker host: web sees it as the gateway of its
+  // network, so that address is TRUSTED_PROXY (ZN2, ADR 0004).
+  const password = 'zielony rower jedzie nad morze';
+
+  beforeAll(async () => {
+    const probe = `probe-${randomBytes(6).toString('hex')}`;
+    await fetch(`${baseUrl}/`, { headers: { 'user-agent': probe } });
+    // The access log of web starts with the address of its peer.
+    const peerInLog = (): string | undefined => {
+      const { stdout } = compose(['logs', '--no-color', '--no-log-prefix', 'web']);
+      const line = stdout.split('\n').find((entry) => entry.includes(probe));
+      return /^(\d+\.\d+\.\d+\.\d+) /.exec(line ?? '')?.[1];
+    };
+    // expect.poll works only inside a test.
+    const deadline = Date.now() + 10_000;
+    let peer = peerInLog();
+    while (peer === undefined && Date.now() < deadline) {
+      await pause(200);
+      peer = peerInLog();
+    }
+    if (peer === undefined) throw new Error('the probe is not in the access log of web');
+    writeEnvFile(peer);
+    compose(['up', '-d', '--force-recreate', '--no-deps', '--wait', 'api', 'web']);
+    // The connections kept open to the old container are dead; fetch finds out by failing.
+    const healthy = (): Promise<boolean> =>
+      fetch(`${baseUrl}/api/health`).then(
+        (res) => res.ok,
+        () => false,
+      );
+    const limit = Date.now() + 10_000;
+    while (!(await healthy())) {
+      if (Date.now() > limit) throw new Error('web does not answer after it was recreated');
+      await pause(200);
+    }
+  }, 180_000);
+
+  /** A request as the reverse proxy forwards it for this client. */
+  const post = (path: string, body: unknown, client: string, cookie?: string): Promise<Response> =>
+    fetch(`${baseUrl}/api${path}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: appOrigin,
+        'x-forwarded-for': client,
+        'x-forwarded-proto': 'https',
+        ...(cookie === undefined ? {} : { cookie }),
+      },
+      body: JSON.stringify(body),
+    });
+
+  it('[F2.1][A-1] a code from the CLI in the image opens an account, which signs in through web', async () => {
+    const founderCode = compose([
+      'run',
+      '--rm',
+      '-T',
+      'api',
+      'dist/cli.js',
+      'founder-code',
+    ]).stdout.trim();
+    const client = '203.0.113.1';
+    const account = { username: 'zalozyciel', password };
+    const registration = { ...account, founderCode, displayName: 'Ala' };
+    // The list of popular passwords is in the image too.
+    const popular = await post(
+      '/register',
+      { ...registration, password: '12345678901234' },
+      client,
+    );
+    expect(popular.status).toBe(400);
+    expect(await popular.json()).toMatchObject({ error: 'weak_password', reason: 'common' });
+
+    expect((await post('/register', registration, client)).status).toBe(201);
+    const login = await post('/login', account, client);
+    expect(login.status).toBe(200);
+    const [cookie = ''] = login.headers.getSetCookie();
+    expect(cookie).toMatch(/^__Host-session=[A-Za-z0-9_-]{43,};/);
+    for (const attribute of [/;\s*httponly/i, /;\s*secure/i, /;\s*samesite=strict/i]) {
+      expect(cookie).toMatch(attribute);
+    }
+    const session = await fetch(`${baseUrl}/api/session`, {
+      headers: { cookie: cookie.split(';')[0] ?? '', 'x-forwarded-for': client },
+    });
+    expect(session.status).toBe(200);
+    expect(await session.json()).toMatchObject({ user: { username: 'zalozyciel' } });
+
+    const [stored] = query<{ hash: string }>('select password_hash as hash from user_credentials');
+    expect(stored?.hash).toMatch(/^\$argon2id\$/);
+  });
+
+  it('[F2.1][A-2] the limit counts the real client: a forged entry does not help, a neighbour is not blocked', async () => {
+    const attacker = '203.0.113.7';
+    const attempt = async (forwardedFor: string): Promise<number> => {
+      const username = `nikt${randomBytes(4).toString('hex')}`;
+      return (await post('/login', { username, password }, forwardedFor)).status;
+    };
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      // The proxy appends the address it sees to whatever the client sent.
+      statuses.push(await attempt(`198.51.100.${String(i + 1)}, ${attacker}`));
+    }
+    expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
+    expect(await attempt('203.0.113.8')).toBe(401);
+  });
+
+  it('[F2.1][B-5] a foreign Origin is refused through web too', async () => {
+    const reply = await fetch(`${baseUrl}/api/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+      body: JSON.stringify({ username: 'zalozyciel', password }),
+    });
+    expect(reply.status).toBe(403);
   });
 });
 

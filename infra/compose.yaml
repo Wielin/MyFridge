@@ -95,6 +95,9 @@ services:
       PGDATABASE: myfridge
       PGUSER: myfridge_app
       PGPASSWORD: ${MYFRIDGE_APP_PASSWORD:?set MYFRIDGE_APP_PASSWORD in .env (see .env.example)}
+      # Required, without a default: the Origin check (B-5) and the limit per address (ZN2).
+      APP_ORIGIN: ${APP_ORIGIN:?set APP_ORIGIN in .env (see .env.example)}
+      TRUSTED_PROXY: ${TRUSTED_PROXY:?set TRUSTED_PROXY in .env (see .env.example)}
     read_only: true
     tmpfs:
       - /tmp:mode=1777,size=16m

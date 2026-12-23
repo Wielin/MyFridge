@@ -27,9 +27,11 @@ w stosie MyFridge dublowałby go i wprowadzał do stosu token DNS z uprawnieniem
    `always`, bez `preload`), `server_tokens off` i limit treści 64 KiB są w
    `infra/nginx/web.conf`, więc są pod kontrolą wersji i testów niezależnie od reverse proxy.
    W tym samym pliku dojdzie CSP (F2.6).
-4. **`X-Forwarded-*`.** `web` przekazuje do API nagłówki ustawione przez reverse proxy. API ma
-   `trustProxy: false`; zaufany adres reverse proxy zostanie przypięty w F2 (limity prób
-   logowania). Założenie wdrożeniowe: port `web` osiąga tylko reverse proxy.
+4. **`X-Forwarded-*`** (uzupełnione w F2.1). `web` przekazuje `X-Forwarded-Proto` od reverse proxy, a
+   do `X-Forwarded-For` dopisuje adres swojego nadawcy. API ufa dwóm hopom: `web` i reverse proxy
+   o adresie z `TRUSTED_PROXY` w `.env` (ZN2). Gdy reverse proxy działa na tej samej maszynie, `web`
+   widzi bramę swojej sieci Dockera i to ona jest tym adresem. Założenie wdrożeniowe: port `web`
+   osiąga tylko reverse proxy.
 
 ## Weryfikacja
 

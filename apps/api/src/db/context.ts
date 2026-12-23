@@ -9,11 +9,13 @@
 // Contexts (policies in apps/api/migrations/0002_rls.sql and later):
 //   withHousehold     a member acting in one household; membership and role are read from the
 //                     database first, a non-member is refused before any work runs
-//   withNewHousehold  a signed-in user creating a household and becoming its admin (A-5)
+//   withNewHousehold  a signed-in user creating a household and becoming its admin (A-5),
+//                     optionally with a founder code to use up
 //   withUser          a signed-in user before choosing a household: own memberships
-//   withLogin         password check and registration: exactly the account with that login
+//   withLogin         password check: exactly the account with that login and its counter
 //   withSession       session lookup by token hash: exactly that session
 //   withFounderCode   founder code by its hash: exactly that code (D20)
+//   withRegistration  a new account and the founder code it uses up, in one transaction (A-1)
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
@@ -38,11 +40,17 @@ export interface Database {
   withNewHousehold: <T>(
     userId: string,
     fn: (tx: Tx, householdId: string) => Promise<T>,
+    founderCodeHash?: Uint8Array,
   ) => Promise<T>;
   withUser: <T>(userId: string, fn: Work<T>) => Promise<T>;
   withLogin: <T>(username: string, fn: Work<T>) => Promise<T>;
   withSession: <T>(tokenHash: Uint8Array, fn: Work<T>) => Promise<T>;
   withFounderCode: <T>(codeHash: Uint8Array, fn: Work<T>) => Promise<T>;
+  withRegistration: <T>(
+    username: string,
+    codeHash: Uint8Array,
+    fn: (tx: Tx, userId: string) => Promise<T>,
+  ) => Promise<T>;
 }
 
 export class NotAMemberError extends Error {
@@ -74,6 +82,11 @@ function uuid(value: string, what: string): string {
 function sha256Hex(value: Uint8Array, what: string): string {
   if (value.length !== 32) throw new TypeError(`${what} must be 32 bytes`);
   return Buffer.from(value).toString('hex');
+}
+
+function loginName(value: string): string {
+  if (!USERNAME.test(value)) throw new TypeError('invalid username');
+  return value;
 }
 
 async function apply(tx: Tx, settings: Settings): Promise<void> {
@@ -127,26 +140,37 @@ export function createDatabase(client: Sql): Database {
           });
         },
       ),
-    withNewHousehold: (userId, fn) => {
+    withNewHousehold: (userId, fn, founderCodeHash) => {
       const householdId = randomUUID();
       return run(
         () => ({
           'app.household_id': householdId,
           'app.household_role': 'admin',
           'app.user_id': uuid(userId, 'userId'),
+          ...(founderCodeHash === undefined
+            ? {}
+            : { 'app.founder_code_hash': sha256Hex(founderCodeHash, 'founder code hash') }),
         }),
         (tx) => fn(tx, householdId),
       );
     },
     withUser: (userId, fn) => run(() => ({ 'app.user_id': uuid(userId, 'userId') }), fn),
-    withLogin: (username, fn) =>
-      run(() => {
-        if (!USERNAME.test(username)) throw new TypeError('invalid username');
-        return { 'app.login_username': username };
-      }, fn),
+    withLogin: (username, fn) => run(() => ({ 'app.login_username': loginName(username) }), fn),
     withSession: (tokenHash, fn) =>
       run(() => ({ 'app.session_token_hash': sha256Hex(tokenHash, 'session token hash') }), fn),
     withFounderCode: (codeHash, fn) =>
       run(() => ({ 'app.founder_code_hash': sha256Hex(codeHash, 'founder code hash') }), fn),
+    withRegistration: (username, codeHash, fn) => {
+      // The id exists before the row, so the account is the author of its own audit event.
+      const userId = randomUUID();
+      return run(
+        () => ({
+          'app.login_username': loginName(username),
+          'app.founder_code_hash': sha256Hex(codeHash, 'founder code hash'),
+          'app.user_id': userId,
+        }),
+        (tx) => fn(tx, userId),
+      );
+    },
   };
 }
