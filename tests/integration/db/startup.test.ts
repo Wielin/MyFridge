@@ -33,8 +33,15 @@ describe('[F2.1] one-off database setup fails closed (B-2, B-9)', () => {
     return row?.n ?? -1;
   };
 
+  /** Stored password hashes: bootstrapRoles writes new ones, so any run of it shows here. */
+  const roleHashes = (): Promise<{ rolname: string; rolpassword: string }[]> =>
+    db.admin<{ rolname: string; rolpassword: string }[]>`
+      select rolname, rolpassword from pg_authid where rolname like 'myfridge%' order by rolname`;
+
   it('[F2.1][B-9] refuses two roles with the same password, before touching the database', async () => {
     // With the superuser's password the API could step past every policy.
+    const before = await roleHashes();
+    expect(before).toHaveLength(2);
     const names = ['POSTGRES_PASSWORD', 'MYFRIDGE_OWNER_PASSWORD', 'MYFRIDGE_APP_PASSWORD'];
     for (const [one = '', other = ''] of [
       [names[0], names[1]],
@@ -49,16 +56,24 @@ describe('[F2.1] one-off database setup fails closed (B-2, B-9)', () => {
       expect(result.stderr, label).toMatch(/must be different/);
       expect(`${result.stdout}${result.stderr}`, label).not.toContain(env[one]);
       expect(await tables(), label).toBe(0);
+      expect(await roleHashes(), label).toEqual(before);
     }
   });
 
   it('[F2.1][B-2] a failure ends with an error status, so the API does not start, and no password in the log', async () => {
     const wrongPassword = { ...validEnv(), POSTGRES_PASSWORD: password() };
-    const missing = { ...validEnv(), MYFRIDGE_OWNER_PASSWORD: '' };
-    for (const [env, reason] of [
+    const without = (name: string): [Record<string, string>, RegExp] => [
+      { ...validEnv(), [name]: '' },
+      new RegExp(`${name} is not set`),
+    ];
+    const cases: [Record<string, string>, RegExp][] = [
       [wrongPassword, /password authentication failed/],
-      [missing, /MYFRIDGE_OWNER_PASSWORD is not set/],
-    ] as const) {
+      without('PGDATABASE'),
+      without('POSTGRES_PASSWORD'),
+      without('MYFRIDGE_OWNER_PASSWORD'),
+      without('MYFRIDGE_APP_PASSWORD'),
+    ];
+    for (const [env, reason] of cases) {
       const result = await runEntryPoint('db/setup.ts', env);
       expect(result.status, String(reason)).toBeGreaterThan(0);
       expect(result.stderr).toMatch(reason);
@@ -98,14 +113,16 @@ describe('[F2.1] the application connects only as myfridge_app (B-2, B-9)', () =
   });
 
   it('[F2.1][B-2] they refuse myfridge_app too when it can bypass Row-Level Security', async () => {
-    await db.admin`alter role myfridge_app bypassrls`;
-    try {
-      const result = await runEntryPoint('cli.ts', pgEnv(db.urls.app), ['founder-code']);
-      expect(result.status).toBeGreaterThan(0);
-      expect(result.stderr).toMatch(/BYPASSRLS/);
-      expect(result.stdout).toBe('');
-    } finally {
-      await db.admin`alter role myfridge_app nobypassrls`;
+    for (const attribute of ['bypassrls', 'superuser']) {
+      await db.admin.unsafe(`alter role myfridge_app ${attribute}`);
+      try {
+        const result = await runEntryPoint('cli.ts', pgEnv(db.urls.app), ['founder-code']);
+        expect(result.status, attribute).toBeGreaterThan(0);
+        expect(result.stderr, attribute).toMatch(/BYPASSRLS/);
+        expect(result.stdout, attribute).toBe('');
+      } finally {
+        await db.admin.unsafe(`alter role myfridge_app no${attribute}`);
+      }
     }
   });
 

@@ -213,6 +213,22 @@ describe('[F2.1][B-2] founder codes under RLS', () => {
     expect(await hashes(randomBytes(32))).toEqual([]);
   });
 
+  it('[F2.1][B-2] the founder code context sees no row of any other table', async () => {
+    const tables = await db.admin<{ name: string }[]>`
+      select tablename as name from pg_tables
+      where schemaname = 'public' and tablename not in ('founder_codes', 'schema_migrations')`;
+    expect(tables.length).toBeGreaterThanOrEqual(6);
+    const own = await createFounderCode(db.admin);
+    for (const { name } of tables) {
+      const count = sql`select count(*)::int as n from ${sql.identifier(name)}`;
+      const [seeded] = await db.admin<{ n: number }[]>`
+        select count(*)::int as n from ${db.admin(name)}`;
+      expect(seeded?.n, `${name} seeded`).toBeGreaterThan(0);
+      const [seen] = await app.withFounderCode(own, (tx) => tx.execute(count));
+      expect(seen, name).toEqual({ n: 0 });
+    }
+  });
+
   it('[F2.1][B-2] the founder code context creates only its own code and changes or deletes none', async () => {
     const hash = await createFounderCode(db.admin);
     const before = await allCodes();

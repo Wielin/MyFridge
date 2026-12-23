@@ -329,10 +329,10 @@ działa w znaczniku meta) oraz `X-Frame-Options: DENY` dla starszych przeglądar
 
 ### ZN10: Kod założyciela i klucz szyfrujący TOTP
 
-Dwa sekrety, które powstają na serwerze i nie są związane z żadnym kontem. **Przejęcie** (D20):
+Dwa sekrety serwera, niezwiązane z żadnym kontem: kod istnieje od F2.1, klucz dojdzie w F2.3. **Przejęcie** (D20):
 kod założyciela odczyta ktoś obcy, np. z historii terminala albo z wiadomości, w której właściciel
-serwera go przekazał. **Utrata lub wyciek klucza szyfrującego TOTP** (A-3): klucz leży w
-`.env`, więc znika razem z serwerem albo wycieka z jego kopią. **Wpływ:** z cudzym kodem obca osoba
+serwera go przekazał. **Utrata lub wyciek klucza szyfrującego TOTP** (A-3): klucz będzie
+leżał w `.env`, więc może zniknąć razem z serwerem albo wyciec z jego kopią. **Wpływ:** z cudzym kodem obca osoba
 zakłada konto i własne gospodarstwo, a założyciel zostaje bez kodu; danych innych gospodarstw nie
 widzi (B-2). Po utracie klucza nikt z TOTP się nie zaloguje. Wyciek klucza razem z bazą ujawnia
 sekrety TOTP, więc drugi składnik przestaje chronić. **Zabezpieczenia:** kod ma 256 bitów losowości,

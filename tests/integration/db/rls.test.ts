@@ -104,6 +104,7 @@ describe('[F1.2][B-2] row-level security on every table', () => {
   });
 
   it('[F1.2][B-2] RLS is forced: the owner role sees 0 rows without context too', async () => {
+    await createFounderCode(db.admin);
     for (const table of await appTables(db)) {
       expect(await countAs(db.owner, table), table).toBe(0);
     }

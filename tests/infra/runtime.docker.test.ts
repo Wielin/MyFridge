@@ -306,17 +306,26 @@ describe('[F2.1] database of the stack: roles, migrations, connection (B-2, ADR 
     const before = state();
     expect(before).toMatchObject({ households: [{ name: 'Dom przed ponowną migracją' }] });
 
-    compose(['run', '--rm', '-T', 'migrate']);
+    // `run --rm` removes the container: its output is checked here, it is in no service log.
+    const output = compose(['run', '--rm', '-T', 'migrate']).out;
+    expect(output).toMatch(/no new migrations/);
+    for (const secret of [dbPassword, ownerPassword, appPassword]) {
+      expect(output.includes(secret), 'password in the output of migrate').toBe(false);
+    }
 
     expect(state()).toEqual(before);
-    // The running API keeps working with the same password.
-    expect((await fetch(`${baseUrl}/api/health`)).status).toBe(200);
+    // A new connection from the API container with its own settings: the password still works.
+    const login = nodeInApi(
+      "import('postgres').then(async ({ default: connect }) => { const sql = connect();" +
+        ' const [row] = await sql`select current_user as role`; console.log(row.role); await sql.end() })',
+    );
+    expect(login.status, login.out).toBe(0);
+    expect(login.stdout.trim()).toBe('myfridge_app');
     await expect.poll(connectedRoles, { timeout: 10_000 }).toEqual(['myfridge_app']);
   });
 
   it('[F2.1][A-1] the CLI in the image creates a founder code; only its hash is stored, nothing is logged', () => {
     // The documented command (PLAN F2.1 (i)); the api service has no superuser password.
-    // Its new connection also shows that the repeated migrate above kept the app password.
     const run = compose(['run', '--rm', '-T', 'api', 'dist/cli.js', 'founder-code']);
     expect(run.stdout).toMatch(/^[A-Za-z0-9_-]{43}\n$/);
     const code = run.stdout.trim();
