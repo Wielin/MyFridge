@@ -1,5 +1,6 @@
 // Guards the security-relevant lint rules from PLAN F0.1 (B-7 tooling, XSS ban on {@html}).
 // If someone weakens eslint.config.js, these tests fail.
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
@@ -103,6 +104,32 @@ describe('eslint security rules', () => {
 
   it('[F1.2][B-2] only apps/api/src/db is exempt from the database rules', async () => {
     expect(await dbRules('apps/api/src/db/context.ts')).toEqual([undefined, undefined]);
+  });
+
+  // The rule lists the settings by name: a migration with a new context (ADR 0006) must extend it.
+  it('[F2.1][B-2] rejects every context setting the migrations read, outside apps/api/src/db', async () => {
+    const dir = `${repoRoot}apps/api/migrations/`;
+    const migrations = readdirSync(dir).map((name) => readFileSync(`${dir}${name}`, 'utf8'));
+    const settings = [
+      ...new Set(
+        migrations.flatMap((source) =>
+          [...source.matchAll(/current_setting\('(app\.\w+)'/g)].map((m) => m[1] ?? ''),
+        ),
+      ),
+    ];
+    expect(settings.length).toBeGreaterThanOrEqual(6);
+    expect(settings).toContain('app.founder_code_hash');
+    // The last line is not a context setting: the rule must not simply reject every string.
+    const code = [...settings, 'app.unrelated']
+      .map((name, i) => `export const s${String(i)} = '${name}';`)
+      .join('\n');
+    // Linted as if it were an existing file under the database rules.
+    const [result] = await eslint.lintText(code, {
+      filePath: fixture('apps/api/src/routes/aliases.ts'),
+    });
+    if (result === undefined) throw new Error('ESLint returned no result');
+    expect(result.fatalErrorCount).toBe(0);
+    expect(flaggedLines(result, ['no-restricted-syntax'])).toEqual(settings.map((_, i) => i + 1));
   });
 
   it('[F1.2][B-2] rejects a database driver in shared packages', async () => {

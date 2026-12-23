@@ -18,7 +18,7 @@ tylko założenia zapisane w ADR 0004.
 - Dane gospodarstwa: zapasy, terminy, lista zakupów, aliasy, statystyki zużycia.
 - Konta: hasła (hash Argon2id), sekrety TOTP, kody zapasowe, sesje.
 - Integralność decyzji serwera: auto-zatwierdzanie paragonu, role, przynależność do gospodarstwa.
-- Sekrety wdrożenia: hasło bazy, klucze VAPID, klucz szyfrowania kopii.
+- Sekrety wdrożenia: hasła ról bazy, klucz szyfrujący TOTP, klucze VAPID, klucz szyfrowania kopii.
 - Kopie zapasowe bazy (szyfrowane, retencja 5 dni).
 - Dostępność usługi na słabym telefonie i małej VM.
 
@@ -326,3 +326,20 @@ Strona aplikacji osadzona w ramce obcej strony, a użytkownik klika niewidoczne 
 zatwierdzenie zaproszenia, usunięcie zapasów). **Wpływ:** wykonanie akcji w imieniu zalogowanego
 domownika. **Zabezpieczenia (F2.6):** CSP `frame-ancestors 'none'` w nagłówku z `web.conf` (nie
 działa w znaczniku meta) oraz `X-Frame-Options: DENY` dla starszych przeglądarek (B-4).
+
+### ZN10: Kod założyciela i klucz szyfrujący TOTP
+
+Dwa sekrety, które powstają na serwerze i nie są związane z żadnym kontem. **Przejęcie** (D20):
+kod założyciela odczyta ktoś obcy, np. z historii terminala albo z wiadomości, w której właściciel
+serwera go przekazał. **Utrata lub wyciek klucza szyfrującego TOTP** (A-3): klucz leży w
+`.env`, więc znika razem z serwerem albo wycieka z jego kopią. **Wpływ:** z cudzym kodem obca osoba
+zakłada konto i własne gospodarstwo, a założyciel zostaje bez kodu; danych innych gospodarstw nie
+widzi (B-2). Po utracie klucza nikt z TOTP się nie zaloguje. Wyciek klucza razem z bazą ujawnia
+sekrety TOTP, więc drugi składnik przestaje chronić. **Zabezpieczenia:** kod ma 256 bitów losowości,
+w bazie jest tylko jego hash SHA-256, logi go nie zawierają, a baza odrzuca ważność dłuższą niż
+24 h. Kodów nie da się wypisać, a konteksty gospodarstwa, konta, logowania i sesji nie mają do nich
+dostępu (RLS). Zużycie i wygaśnięcie sprawdzi rejestracja (F2.1, blok A2). **Ryzyko szczątkowe:** to,
+że kody tworzy wyłącznie CLI, jest regułą kodu, nie bazy, bo CLI i API łączą się tą samą rolą;
+przejęty proces API mógłby utworzyć kod (ADR 0006). **Planowane dla klucza TOTP (F2.3, F2.5):** klucz
+tylko w zmiennej usługi `api` (B-9), osobno od kopii bazy (D-3), a po jego utracie dostęp przywraca
+awaryjne CLI (A-10).

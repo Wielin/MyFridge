@@ -1,5 +1,6 @@
 // Static guards for container hardening and the single entry point behind an external TLS
-// reverse proxy (PLAN F0.3, F0.4, SPEC B-6, B-7, B-8, B-9, B-10, K6, ADR 0004).
+// reverse proxy (PLAN F0.3, F0.4, SPEC B-6, B-7, B-8, B-9, B-10, K6, ADR 0004), and for the
+// database roles and one-off migrations of the stack (PLAN F2.1, SPEC B-2, B-9, ADR 0005).
 // Reads infra/compose.yaml, the Dockerfiles and the web nginx config; no Docker needed.
 // Runtime checks (docker inspect, egress) live in runtime.docker.test.ts.
 import { readFileSync } from 'node:fs';
@@ -28,6 +29,8 @@ interface Service {
   env_file?: unknown;
   volumes?: string[];
   tmpfs?: string[];
+  restart?: string;
+  depends_on?: Record<string, { condition?: string }>;
 }
 
 interface Compose {
@@ -171,8 +174,9 @@ describe('networks (B-8: API egress blocked)', () => {
     }
   });
 
-  it('[F0.4][ADR 0004] runs exactly db, api and web: no TLS proxy or certbot in the stack', () => {
-    expect(Object.keys(services).sort()).toEqual(['api', 'db', 'web']);
+  // migrate is the one-off service of PLAN F2.1 (roles and migrations), not a running one.
+  it('[F0.4][ADR 0004] has exactly db, migrate, api and web: no TLS proxy or certbot in the stack', () => {
+    expect(Object.keys(services).sort()).toEqual(['api', 'db', 'migrate', 'web']);
     expect(Object.keys(compose.networks).sort()).toEqual(['edge', 'internal']);
   });
 });
@@ -217,6 +221,52 @@ describe('every service', () => {
   it('does not give the API the database owner password (least privilege)', () => {
     const values = envEntries(service('api')).map(([, value]) => value);
     expect(values.join('\n')).not.toContain('POSTGRES_PASSWORD');
+  });
+});
+
+describe('[F2.1] database roles and one-off migrations (B-2, B-9, ADR 0005)', () => {
+  /** Password variables of .env that a service definition refers to, anywhere in it. */
+  const passwordsOf = (name: string): string[] =>
+    [
+      ...new Set(
+        [...JSON.stringify(service(name)).matchAll(/\$\{([A-Z0-9_]*PASSWORD)/g)].map(
+          (m) => m[1] ?? '',
+        ),
+      ),
+    ].sort();
+
+  it('[F2.1][B-2] the API starts only after migrate succeeded, and migrate after a healthy db', () => {
+    expect(service('api').depends_on?.migrate?.condition).toBe('service_completed_successfully');
+    expect(service('migrate').depends_on?.db?.condition).toBe('service_healthy');
+  });
+
+  it('[F2.1][B-2] migrate is a one-off run of the API image on the internal network only', () => {
+    const migrate = service('migrate');
+    expect(migrate.image).toBe(service('api').image);
+    // Restarting a finished service would run the migrations in a loop.
+    expect(migrate.restart ?? 'no').toMatch(/^(no|on-failure(:\d+)?)$/);
+    expect(migrate.networks).toEqual(['internal']);
+    expect(migrate.ports).toBeUndefined();
+    // The migration files come from the image, not from the host.
+    expect(migrate.volumes ?? []).toEqual([]);
+  });
+
+  it('[F2.1][B-2] the database superuser is postgres, not the role that owns the tables', () => {
+    expect(Object.fromEntries(envEntries(service('db'))).POSTGRES_USER).toBe('postgres');
+  });
+
+  it('[F2.1][B-9] every service gets only the database passwords it uses', () => {
+    expect({
+      db: passwordsOf('db'),
+      migrate: passwordsOf('migrate'),
+      api: passwordsOf('api'),
+      web: passwordsOf('web'),
+    }).toEqual({
+      db: ['POSTGRES_PASSWORD'],
+      migrate: ['MYFRIDGE_APP_PASSWORD', 'MYFRIDGE_OWNER_PASSWORD', 'POSTGRES_PASSWORD'],
+      api: ['MYFRIDGE_APP_PASSWORD'],
+      web: [],
+    });
   });
 });
 

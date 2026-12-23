@@ -21,7 +21,7 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
    `user_credentials` i `sessions`. Rola właściciela też podlega politykom i bez kontekstu widzi
    0 wierszy; jedyny wyjątek to odczyt i usuwanie wpisów audytu starszych niż 90 dni (D-4, F6.1).
    Polityki są przypisane do konkretnych ról (`to myfridge_app`).
-2. **Pięć kontekstów, jeden moduł** (`apps/api/src/db/context.ts`), każdy to jedna transakcja z
+2. **Sześć kontekstów, jeden moduł** (`apps/api/src/db/context.ts`), każdy to jedna transakcja z
    ustawieniami lokalnymi:
 
    | Kontekst                         | Ustawienia                                                  | Widać i wolno                                                                                        |
@@ -31,6 +31,7 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
    | `withUser(user)`                 | `app.user_id`                                               | własne konto, własne członkostwa i ich gospodarstwa (wybór gospodarstwa), bez zmian członkostw       |
    | `withLogin(username)`            | `app.login_username`                                        | dokładnie jedno konto o tym loginie i jego hash (sprawdzenie hasła, rejestracja)                     |
    | `withSession(tokenHash)`         | `app.session_token_hash` (SHA-256)                          | dokładnie jedna sesja o tym hashu (odczyt, przedłużenie, wylogowanie)                                |
+   | `withFounderCode(codeHash)`      | `app.founder_code_hash` (SHA-256)                           | dokładnie jeden kod założyciela o tym hashu (utworzenie w CLI, odczyt), dodany w F2.1                |
 
 3. **Członkostwo i rola są sprawdzane w bazie.** `withHousehold` w tej samej transakcji czyta
    członkostwo pary (gospodarstwo, użytkownik); brak wiersza kończy się `NotAMemberError` przed
@@ -103,5 +104,10 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
   tylko adminowi; F2.4 doda kontekst, który dopuszcza wyłącznie własne członkostwo z rolą z
   ważnego, niewykorzystanego zaproszenia. `NotAMemberError` API mapuje na jeden kod dla
   gospodarstwa nieistniejącego i obcego.
+- **Kod założyciela (F2.1, D20):** tabela `founder_codes` ma politykę tylko dla własnego kontekstu,
+  więc żaden kontekst żądania, także admina gospodarstwa, nie wypisze ani nie utworzy kodów. Nie
+  chroni to przed błędem, w którym API samo wywoła `withFounderCode` z wymyślonym hashem: tworzenie
+  kodów należy wyłącznie do CLI. `myfridge_app` nie ma prawa `UPDATE`, a baza odrzuca
+  ważność ponad 24 h i cudzy czas utworzenia, więc kodu nie da się przedłużyć; zużycie kodu dojdzie razem z rejestracją (F2.1, blok A2).
 - Migracje z danymi jako `myfridge_owner` też podlegają politykom; będą wymagały własnej polityki
   albo opisanego wyjątku.

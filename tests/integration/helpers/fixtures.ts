@@ -85,6 +85,15 @@ export async function createAuditEvent(
   return row.id;
 }
 
+/** A founder code (D20) that is valid for an hour; only its hash exists. */
+export async function createFounderCode(admin: Sql): Promise<Buffer> {
+  const codeHash = randomBytes(32);
+  await admin`
+    insert into founder_codes (code_hash, expires_at)
+    values (${codeHash}, now() + interval '1 hour')`;
+  return codeHash;
+}
+
 export interface HouseholdFixture {
   household: HouseholdRow;
   admin: UserRow;

@@ -19,6 +19,7 @@ import { roleProblems } from '../helpers/role-check.ts';
 
 const TABLES = [
   'audit_events',
+  'founder_codes',
   'households',
   'memberships',
   'sessions',
@@ -261,6 +262,8 @@ describe('[F1.1][B-2] database roles', () => {
       user_credentials: readWrite,
       // D-4: the audit log is append-only for the application.
       audit_events: ['INSERT', 'SELECT'],
+      // D20 (F2.1, block A1): codes are created and looked up; using one comes in block A2.
+      founder_codes: ['INSERT', 'SELECT'],
       schema_migrations: [],
     });
 

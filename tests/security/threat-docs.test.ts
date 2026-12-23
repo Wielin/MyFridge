@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   checkThreatDocs,
   modelSections,
+  parseMatrix,
   testTitles,
   type MatrixInputs,
   type TestFile,
@@ -65,7 +66,7 @@ const KNOWN_REQUIREMENTS = new Set([
   ...range('D-', 4),
   ...range('B-', 10),
   ...range('N-', 5),
-  ...range('D', 19),
+  ...range('D', 24),
 ]);
 
 /** Test files under tests/ with the titles of the tests that run. */
@@ -296,6 +297,18 @@ describe('threat model and matrix (DoD item 3)', () => {
     expect(zn1).toMatch(/ADR 0004/);
     expect(zn1).toMatch(/ciasteczk/i);
     expect(read(MATRIX)).toMatch(/^\|\s*ZN1\b/m);
+  });
+
+  it('[F2.1][D20] ZN10 covers a stolen founder code and a lost or leaked TOTP encryption key', () => {
+    const zn10 = modelSections(read(MODEL)).get('ZN10') ?? '';
+    expect(zn10).toMatch(/kod\w* założyciela/i);
+    expect(zn10).toMatch(/24 h/);
+    expect(zn10).toMatch(/klucz\w*[^.]*TOTP/i);
+    // Two different accidents with different effects: nobody logs in, or someone else does.
+    expect(zn10).toMatch(/utrat/i);
+    expect(zn10).toMatch(/wyciek/i);
+    const row = parseMatrix(read(MATRIX)).find(({ id }) => id === 'ZN10');
+    expect(row?.requirements).toEqual(expect.arrayContaining(['A-1', 'A-3', 'B-9', 'D20']));
   });
 });
 

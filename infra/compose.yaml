@@ -1,8 +1,13 @@
-# MyFridge stack (PLAN F0.3, F0.4, SPEC B-6..B-10, ADR 0002, ADR 0004).
+# MyFridge stack (PLAN F0.3, F0.4, F2.1, SPEC B-2, B-6..B-10, ADR 0002, ADR 0004, ADR 0005).
 # Guarded by tests/infra/compose-config.test.ts and tests/infra/runtime.docker.test.ts.
 #
 #   external TLS reverse proxy -> http ${WEB_BIND}:${WEB_PORT} -> web (edge + internal)
 #     -> api (internal) -> db
+#   migrate (internal, one-off, before api) -> db
+#
+# Database roles (ADR 0005): postgres is the superuser and only creates the roles, myfridge_owner
+# runs the migrations, myfridge_app is what api connects as. Each service gets only the
+# passwords it uses.
 #
 # TLS, the certificate and the DNS token live outside this stack (ADR 0004); it holds none of them.
 # "internal" has no gateway, so api and db cannot open connections to the internet.
@@ -20,10 +25,11 @@ services:
     # so no capabilities are needed.
     user: '70:70'
     environment:
-      POSTGRES_USER: myfridge_owner
+      # Superuser, used only by migrate to create the two roles below it.
+      POSTGRES_USER: postgres
       POSTGRES_DB: myfridge
-      # B-9: from POSTGRES_PASSWORD in the root .env (see .env.example). Only this service
-      # gets it. Compose secrets are not an option here: with read_only: true Compose accepts
+      # B-9: from POSTGRES_PASSWORD in the root .env (see .env.example). Besides db
+      # only migrate gets it. Compose secrets are not an option here: with read_only: true Compose accepts
       # only file-based secrets, and secrets live only in .env (no secret files on disk).
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
     # Small footprint for 1-2 households (N-3 budget).
@@ -45,20 +51,50 @@ services:
     pids_limit: 100
     networks: [internal]
     healthcheck:
-      test: ['CMD', 'pg_isready', '-U', 'myfridge_owner', '-d', 'myfridge']
+      # Over TCP: while a new volume is initialised, a temporary server answers on the socket
+      # only, and migrate would start too early.
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'myfridge']
       interval: 5s
       timeout: 3s
       retries: 20
     restart: unless-stopped
 
-  api:
-    build:
+  # Roles and migrations (PLAN F2.1): runs once from the API image and exits; api waits for its
+  # success. Safe to repeat: `docker compose up` runs it again after an upgrade.
+  migrate:
+    build: &api-build
       context: ..
       dockerfile: apps/api/Dockerfile
+    image: myfridge-api:local
+    command: ['dist/db/setup.js']
+    user: '65532:65532'
+    environment:
+      PGHOST: db
+      PGDATABASE: myfridge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
+      MYFRIDGE_OWNER_PASSWORD: ${MYFRIDGE_OWNER_PASSWORD:?set MYFRIDGE_OWNER_PASSWORD in .env (see .env.example)}
+      MYFRIDGE_APP_PASSWORD: ${MYFRIDGE_APP_PASSWORD:?set MYFRIDGE_APP_PASSWORD in .env (see .env.example)}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 128m
+    pids_limit: 50
+    networks: [internal]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: 'no'
+
+  api:
+    build: *api-build
     image: myfridge-api:local
     user: '65532:65532'
     environment:
       PORT: '3000'
+      PGHOST: db
+      PGDATABASE: myfridge
+      PGUSER: myfridge_app
+      PGPASSWORD: ${MYFRIDGE_APP_PASSWORD:?set MYFRIDGE_APP_PASSWORD in .env (see .env.example)}
     read_only: true
     tmpfs:
       - /tmp:mode=1777,size=16m
@@ -70,6 +106,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       # No shell or curl in the distroless image: use node itself.
       test:

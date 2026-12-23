@@ -1,0 +1,120 @@
+// PLAN F2.1 block A1: the processes that connect to the database stop on a wrong configuration
+// (SPEC B-2, B-9). The successful paths run on the real stack in tests/infra.
+import { randomBytes } from 'node:crypto';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { migrate } from '../../../apps/api/src/db/migrate.ts';
+import { useTestDatabase, type TestDatabase } from '../helpers/db.ts';
+import { pgEnv, runEntryPoint } from '../helpers/process.ts';
+
+const password = (): string => randomBytes(18).toString('base64url');
+
+describe('[F2.1] one-off database setup fails closed (B-2, B-9)', () => {
+  const getDb = useTestDatabase();
+  let db: TestDatabase;
+  beforeAll(() => {
+    db = getDb();
+  });
+
+  /** A complete, valid environment of the migrate service for this empty database. */
+  const validEnv = (): Record<string, string> => {
+    const { PGHOST = '', PGPORT = '', PGDATABASE = '', PGPASSWORD = '' } = pgEnv(db.urls.admin);
+    return {
+      PGHOST,
+      PGPORT,
+      PGDATABASE,
+      POSTGRES_PASSWORD: PGPASSWORD,
+      MYFRIDGE_OWNER_PASSWORD: password(),
+      MYFRIDGE_APP_PASSWORD: password(),
+    };
+  };
+  const tables = async (): Promise<number> => {
+    const [row] = await db.admin<{ n: number }[]>`
+      select count(*)::int as n from pg_tables where schemaname = 'public'`;
+    return row?.n ?? -1;
+  };
+
+  it('[F2.1][B-9] refuses two roles with the same password, before touching the database', async () => {
+    // With the superuser's password the API could step past every policy.
+    const names = ['POSTGRES_PASSWORD', 'MYFRIDGE_OWNER_PASSWORD', 'MYFRIDGE_APP_PASSWORD'];
+    for (const [one = '', other = ''] of [
+      [names[0], names[1]],
+      [names[0], names[2]],
+      [names[1], names[2]],
+    ]) {
+      const env = validEnv();
+      env[other] = env[one] ?? '';
+      const result = await runEntryPoint('db/setup.ts', env);
+      const label = `${one} = ${other}`;
+      expect(result.status, label).toBeGreaterThan(0);
+      expect(result.stderr, label).toMatch(/must be different/);
+      expect(`${result.stdout}${result.stderr}`, label).not.toContain(env[one]);
+      expect(await tables(), label).toBe(0);
+    }
+  });
+
+  it('[F2.1][B-2] a failure ends with an error status, so the API does not start, and no password in the log', async () => {
+    const wrongPassword = { ...validEnv(), POSTGRES_PASSWORD: password() };
+    const missing = { ...validEnv(), MYFRIDGE_OWNER_PASSWORD: '' };
+    for (const [env, reason] of [
+      [wrongPassword, /password authentication failed/],
+      [missing, /MYFRIDGE_OWNER_PASSWORD is not set/],
+    ] as const) {
+      const result = await runEntryPoint('db/setup.ts', env);
+      expect(result.status, String(reason)).toBeGreaterThan(0);
+      expect(result.stderr).toMatch(reason);
+      for (const [name, value] of Object.entries(env)) {
+        if (!name.endsWith('PASSWORD') || value === '') continue;
+        expect(`${result.stdout}${result.stderr}`.includes(value), name).toBe(false);
+      }
+    }
+    expect(await tables()).toBe(0);
+  });
+});
+
+describe('[F2.1] the application connects only as myfridge_app (B-2, B-9)', () => {
+  const getDb = useTestDatabase((created) => migrate(created.owner));
+  let db: TestDatabase;
+  beforeAll(() => {
+    db = getDb();
+  });
+
+  it('[F2.1][B-2] the API and the CLI refuse to run as the superuser or the table owner', async () => {
+    for (const [role, url] of [
+      ['superuser', db.urls.admin],
+      ['owner', db.urls.owner],
+    ] as const) {
+      for (const [script, args] of [
+        ['index.ts', []],
+        ['cli.ts', ['founder-code']],
+      ] as const) {
+        const result = await runEntryPoint(script, { ...pgEnv(url), PORT: '0' }, [...args]);
+        const label = `${script} as ${role}`;
+        expect(result.status, label).toBeGreaterThan(0);
+        expect(`${result.stdout}${result.stderr}`, label).toMatch(/must connect as myfridge_app/);
+      }
+    }
+    const [row] = await db.admin<{ n: number }[]>`select count(*)::int as n from founder_codes`;
+    expect(row?.n).toBe(0);
+  });
+
+  it('[F2.1][B-2] they refuse myfridge_app too when it can bypass Row-Level Security', async () => {
+    await db.admin`alter role myfridge_app bypassrls`;
+    try {
+      const result = await runEntryPoint('cli.ts', pgEnv(db.urls.app), ['founder-code']);
+      expect(result.status).toBeGreaterThan(0);
+      expect(result.stderr).toMatch(/BYPASSRLS/);
+      expect(result.stdout).toBe('');
+    } finally {
+      await db.admin`alter role myfridge_app nobypassrls`;
+    }
+  });
+
+  it('[F2.1][B-9] the API stops on a wrong database password and does not log it', async () => {
+    const env = { ...pgEnv(db.urls.app), PGPASSWORD: password(), PORT: '0' };
+    const result = await runEntryPoint('index.ts', env);
+    const output = `${result.stdout}${result.stderr}`;
+    expect(result.status).toBeGreaterThan(0);
+    expect(output).toMatch(/password authentication failed/);
+    expect(output).not.toContain(env.PGPASSWORD);
+  });
+});

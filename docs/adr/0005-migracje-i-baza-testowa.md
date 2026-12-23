@@ -60,7 +60,13 @@ instalacyjne (`strictDepBuilds`) i wymaga uzasadnienia każdej paczki:
 - Schemat TS i SQL trzeba utrzymywać ręcznie w zgodzie; pilnuje tego test `[F1.1][D1]`.
 - Kontener testowy po zabitym procesie zostaje do następnego przebiegu, który usuwa kontenery z
   etykietą `myfridge-test=postgres` (równoległe przebiegi na jednej maszynie się nie wspierają).
-- Produkcyjne użycie (superużytkownik tylko do bootstrapu, jednorazowe uruchomienie ról i migracji,
-  API łączy się jako `myfridge_app`) wchodzi do `infra/compose.yaml` w F2.1, razem z pierwszym
-  połączeniem API z bazą. Do tego czasu `POSTGRES_USER` w `infra/compose.yaml` to wciąż
-  `myfridge_owner` z prawami superużytkownika.
+- **Produkcja (od F2.1):** jednorazowa usługa `migrate` w `infra/compose.yaml` uruchamia
+  `dist/db/setup.js` z obrazu `api`, w którym są też pliki migracji. Jako superużytkownik `postgres`
+  tylko zakłada role, a migracje wykonuje jako `myfridge_owner`. API startuje dopiero po jej
+  sukcesie i łączy się jako `myfridge_app`. Ponowne uruchomienie niczego nie zmienia poza
+  ustawieniem haseł obu ról według `.env`.
+- Każda usługa dostaje tylko swoje hasła (B-9): `db` superużytkownika, `migrate` wszystkie trzy,
+  `api` wyłącznie hasło `myfridge_app`. `migrate` odmawia pracy, gdy dwa hasła są takie same, a API
+  i CLI nie działają pod inną rolą niż `myfridge_app` ani wtedy, gdy ta rola omija RLS.
+- Wolumen założony przed F2.1 ma `myfridge_owner` jako superużytkownika startowego, czego
+  PostgreSQL nie pozwala odebrać. Taki wolumen trzeba raz odtworzyć (`infra/README.md`).

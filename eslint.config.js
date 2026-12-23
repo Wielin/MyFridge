@@ -29,7 +29,7 @@ const DB_DRIVER_REGEX =
   '/^(postgres|pg|pg-promise|kysely|slonik|@electric-sql\\/pglite|@neondatabase\\/serverless|@vercel\\/postgres|drizzle-orm\\/(postgres-js|node-postgres|pglite))(\\/|$)/';
 /** set_config and the RLS context settings of apps/api/src/db/context.ts (SQL ignores case). */
 const DB_CONTEXT_REGEX =
-  '/set_config|app\\.(household_id|household_role|user_id|login_username|session_token_hash)/i';
+  '/set_config|app\\.(household_id|household_role|user_id|login_username|session_token_hash|founder_code_hash)/i';
 const DB_ONLY_THROUGH_CONTEXT =
   'Database access only through apps/api/src/db (withHousehold and the other context helpers, SPEC B-2, ADR 0006).';
 

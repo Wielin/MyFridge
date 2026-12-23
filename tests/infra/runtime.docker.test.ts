@@ -1,5 +1,6 @@
 // Runtime hardening, edge and egress checks against the real stack
-// (PLAN F0.3, F0.4, SPEC §6.5, B-6, B-8, B-9, B-10, K6, ADR 0004).
+// (PLAN F0.3, F0.4, SPEC §6.5, B-6, B-8, B-9, B-10, K6, ADR 0004), and its database: roles,
+// migrations from the image and the CLI (PLAN F2.1, SPEC B-2, A-1, ADR 0005).
 // Needs Docker. Run with `pnpm test:infra` (excluded from `pnpm test`).
 //
 // Starts its own compose project (separate name, volume, port and env file with a random
@@ -7,10 +8,10 @@
 // and removes everything afterwards. TLS ends at an external reverse proxy (ADR 0004), so this
 // suite checks web as the proxy sees it: plain HTTP on the published port.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -21,16 +22,32 @@ const webPort = Number(process.env.VERIFY_WEB_PORT ?? '18080');
 const workDir = mkdtempSync(join(tmpdir(), 'myfridge-verify-'));
 /** Stand-in for the root .env (same keys as .env.example). */
 const envFile = join(workDir, 'verify.env');
+/** The superuser's password; the two roles below have their own (PLAN F2.1). */
 const dbPassword = randomBytes(24).toString('base64url');
+const ownerPassword = randomBytes(24).toString('base64url');
+const appPassword = randomBytes(24).toString('base64url');
 const baseUrl = `http://127.0.0.1:${String(webPort)}`;
 
 // The shell environment wins over --env-file in Compose: drop stray values.
-const fromEnvFile = new Set(['POSTGRES_PASSWORD', 'WEB_BIND', 'WEB_PORT']);
+const fromEnvFile = new Set([
+  'POSTGRES_PASSWORD',
+  'MYFRIDGE_OWNER_PASSWORD',
+  'MYFRIDGE_APP_PASSWORD',
+  'WEB_BIND',
+  'WEB_PORT',
+]);
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !fromEnvFile.has(name)),
 );
 
-function compose(args: string[], allowFail = false): { status: number; out: string } {
+interface ComposeResult {
+  status: number;
+  /** stdout and stderr together. */
+  out: string;
+  stdout: string;
+}
+
+function compose(args: string[], allowFail = false): ComposeResult {
   const res = spawnSync(
     'docker',
     ['compose', '-p', project, '--env-file', envFile, '-f', 'infra/compose.yaml', ...args],
@@ -41,15 +58,36 @@ function compose(args: string[], allowFail = false): { status: number; out: stri
   if (!allowFail && res.status !== 0) {
     throw new Error(`docker compose ${args.join(' ')} failed (${String(res.status)}):\n${out}`);
   }
-  return { status: res.status ?? -1, out };
+  return { status: res.status ?? -1, out, stdout: res.stdout };
 }
 
 /** Runs a Node one-liner inside the api container (distroless: no shell). */
-function nodeInApi(code: string): { status: number; out: string } {
+function nodeInApi(code: string): ComposeResult {
   return compose(['exec', '-T', 'api', '/nodejs/bin/node', '-e', code], true);
 }
 
+/** Rows of a query, run as the superuser over the db container's local socket. */
+function query<T>(select: string): T[] {
+  const { stdout } = compose([
+    'exec',
+    '-T',
+    'db',
+    'psql',
+    '-U',
+    'postgres',
+    '-d',
+    'myfridge',
+    '-v',
+    'ON_ERROR_STOP=1',
+    '-qAtc',
+    `select coalesce(json_agg(t), '[]') from (${select}) t`,
+  ]);
+  return JSON.parse(stdout) as T[];
+}
+
 interface Inspect {
+  Image: string;
+  State: { Status: string; ExitCode: number; StartedAt: string; FinishedAt: string };
   Config: { User: string; Env: string[] | null };
   Mounts: { Type: string; Destination: string; RW: boolean }[];
   HostConfig: {
@@ -65,7 +103,8 @@ interface Inspect {
 }
 
 function inspect(service: string): Inspect {
-  const id = compose(['ps', '-q', service]).out.trim();
+  // -a: the one-off migrate service has finished by the time it is inspected.
+  const id = compose(['ps', '-a', '-q', service]).out.trim();
   const json = execFileSync('docker', ['inspect', id], { encoding: 'utf8' });
   const [first] = JSON.parse(json) as Inspect[];
   if (first === undefined) throw new Error(`no container for ${service}`);
@@ -77,6 +116,8 @@ beforeAll(() => {
     envFile,
     [
       `POSTGRES_PASSWORD=${dbPassword}`,
+      `MYFRIDGE_OWNER_PASSWORD=${ownerPassword}`,
+      `MYFRIDGE_APP_PASSWORD=${appPassword}`,
       // Empty on purpose: the default must be loopback, never all interfaces.
       'WEB_BIND=',
       `WEB_PORT=${String(webPort)}`,
@@ -164,6 +205,139 @@ describe('secrets (B-9)', () => {
         envLines.filter((line) => /CLOUDFLARE|ACME|DNS_TOKEN/i.test(line)),
         name,
       ).toEqual([]);
+    }
+  });
+});
+
+describe('[F2.1] database of the stack: roles, migrations, connection (B-2, ADR 0005)', () => {
+  const sha256 = (data: Buffer | string): string => createHash('sha256').update(data).digest('hex');
+
+  it('[F2.1][B-2] migrate finished successfully before the API started, from the same image', () => {
+    const migrate = inspect('migrate');
+    const api = inspect('api');
+    expect(migrate.State).toMatchObject({ Status: 'exited', ExitCode: 0 });
+    expect(Date.parse(migrate.State.FinishedAt)).toBeLessThanOrEqual(
+      Date.parse(api.State.StartedAt),
+    );
+    expect(migrate.Image).toBe(api.Image);
+  });
+
+  it('[F2.1][B-2] the schema comes from the migration files inside the image', () => {
+    const dir = join(repoRoot, 'apps/api/migrations');
+    const expected = readdirSync(dir)
+      .filter((name) => name.endsWith('.sql'))
+      .sort()
+      .map((name) => ({
+        version: name.replace(/\.sql$/, ''),
+        checksum: sha256(readFileSync(join(dir, name))),
+      }));
+    expect(expected.length).toBeGreaterThan(0);
+    // Nothing from the host is mounted, so the files the runner read are the image's own.
+    for (const name of ['migrate', 'api']) {
+      expect(
+        inspect(name).Mounts.filter((mount) => mount.Type !== 'tmpfs'),
+        name,
+      ).toEqual([]);
+    }
+    const applied = query<{ version: string; checksum: string }>(
+      'select version, checksum from schema_migrations order by version',
+    );
+    expect(applied).toEqual(expected);
+  });
+
+  it('[F2.1][B-2] only postgres is a superuser; myfridge_owner owns the tables without extra rights', () => {
+    const roles = query<{ rolname: string; elevated: boolean }>(
+      `select rolname, rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication
+         as elevated
+       from pg_roles where rolname !~ '^pg_' order by rolname`,
+    );
+    expect(roles).toEqual([
+      { rolname: 'myfridge_app', elevated: false },
+      { rolname: 'myfridge_owner', elevated: false },
+      { rolname: 'postgres', elevated: true },
+    ]);
+    const owners = query<{ tableowner: string }>(
+      `select distinct tableowner from pg_tables where schemaname = 'public'`,
+    );
+    expect(owners).toEqual([{ tableowner: 'myfridge_owner' }]);
+  });
+
+  /** Roles connected over the network; the psql of query() uses the local socket. */
+  const connectedRoles = (): string[] =>
+    query<{ usename: string }>(
+      `select distinct usename from pg_stat_activity
+       where datname = 'myfridge' and client_addr is not null order by usename`,
+    ).map((row) => row.usename);
+
+  it('[F2.1][B-2] the API is connected to the database, as myfridge_app only', async () => {
+    expect((await fetch(`${baseUrl}/api/health`)).status).toBe(200);
+    await expect.poll(connectedRoles, { timeout: 10_000 }).toEqual(['myfridge_app']);
+  });
+
+  it('[F2.1][B-9] the API holds only its own database password, web none', () => {
+    const holds = (name: string): string[] => {
+      const lines = (inspect(name).Config.Env ?? []).join('\n');
+      return Object.entries({ superuser: dbPassword, owner: ownerPassword, app: appPassword })
+        .filter(([, password]) => lines.includes(password))
+        .map(([role]) => role);
+    };
+    expect({ api: holds('api'), web: holds('web'), db: holds('db') }).toEqual({
+      api: ['app'],
+      web: [],
+      db: ['superuser'],
+    });
+  });
+
+  it('[F2.1][B-2] running migrate again changes nothing and keeps the data', async () => {
+    const state = (): unknown => ({
+      journal: query(
+        'select version, checksum, applied_at from schema_migrations order by version',
+      ),
+      // A dropped and recreated table gets a new oid, a rewritten one a new relfilenode.
+      relations: query(
+        `select relname, oid::text, relfilenode::text, relowner::text, relacl::text from pg_class
+         where relnamespace = 'public'::regnamespace order by relname`,
+      ),
+      policies: query('select oid::text, polname from pg_policy order by oid'),
+      households: query('select id, name from households order by id'),
+    });
+    const psql = ['exec', '-T', 'db', 'psql', '-U', 'postgres', '-d', 'myfridge', '-qc'];
+    compose([...psql, `insert into households (name) values ('Dom przed ponowną migracją')`]);
+    const before = state();
+    expect(before).toMatchObject({ households: [{ name: 'Dom przed ponowną migracją' }] });
+
+    compose(['run', '--rm', '-T', 'migrate']);
+
+    expect(state()).toEqual(before);
+    // The running API keeps working with the same password.
+    expect((await fetch(`${baseUrl}/api/health`)).status).toBe(200);
+    await expect.poll(connectedRoles, { timeout: 10_000 }).toEqual(['myfridge_app']);
+  });
+
+  it('[F2.1][A-1] the CLI in the image creates a founder code; only its hash is stored, nothing is logged', () => {
+    // The documented command (PLAN F2.1 (i)); the api service has no superuser password.
+    // Its new connection also shows that the repeated migrate above kept the app password.
+    const run = compose(['run', '--rm', '-T', 'api', 'dist/cli.js', 'founder-code']);
+    expect(run.stdout).toMatch(/^[A-Za-z0-9_-]{43}\n$/);
+    const code = run.stdout.trim();
+
+    const rows = query<{ hash: string; valid: boolean; row: string }>(
+      `select encode(code_hash, 'hex') as hash, expires_at > now() as valid,
+              to_jsonb(founder_codes)::text as row
+       from founder_codes`,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ hash: sha256(code), valid: true });
+    expect(rows[0]?.row).not.toContain(code);
+
+    // `run --rm` removes the CLI container, so its own stderr is checked here, not in the logs.
+    const stderr = run.out.slice(run.stdout.length);
+    const serviceLogs = compose(['logs', '--no-color']).out;
+    // Guard against an empty log: the API logs its start.
+    expect(serviceLogs).toMatch(/listening/i);
+    const logs = `${stderr}\n${serviceLogs}`;
+    for (const secret of [code, dbPassword, ownerPassword, appPassword]) {
+      expect(logs.includes(secret), 'secret in the container logs').toBe(false);
     }
   });
 });

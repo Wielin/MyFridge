@@ -18,6 +18,7 @@ import {
 import { errorOf, useTestDatabase, type TestDatabase } from '../helpers/db.ts';
 import {
   createAuditEvent,
+  createFounderCode,
   createSession,
   createUser,
   twoHouseholds,
@@ -67,6 +68,7 @@ describe('[F1.2][B-2] row-level security on every table', () => {
     const tables = await appTables(db);
     expect(tables).toEqual([
       'audit_events',
+      'founder_codes',
       'households',
       'memberships',
       'sessions',
@@ -94,6 +96,7 @@ describe('[F1.2][B-2] row-level security on every table', () => {
   });
 
   it('[F1.2][B-2] without context myfridge_app sees 0 rows in every table', async () => {
+    await createFounderCode(db.admin);
     for (const table of await appTables(db)) {
       expect(await countAs(db.admin, table), `${table} seeded`).toBeGreaterThan(0);
       expect(await countAs(db.app, table), table).toBe(0);

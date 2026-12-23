@@ -52,6 +52,13 @@ export const sessions = pgTable('sessions', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 });
 
+/** One-time codes for household founders (D20), created by the CLI; only the hash is stored. */
+export const founderCodes = pgTable('founder_codes', {
+  codeHash: bytea('code_hash').primaryKey(),
+  createdAt: createdAt(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+});
+
 export const auditEvents = pgTable('audit_events', {
   id: uuid('id').primaryKey().defaultRandom(),
   householdId: uuid('household_id'),

@@ -14,7 +14,7 @@ export interface TestDatabase {
   /** myfridge_app: what the API uses. */
   app: Sql;
   /** Connection URLs per role, for tests that need their own pool (e.g. max: 1). */
-  urls: { owner: string; app: string };
+  urls: { admin: string; owner: string; app: string };
   end: () => Promise<void>;
 }
 
@@ -50,6 +50,7 @@ export async function createTestDatabase(): Promise<TestDatabase> {
     owner,
     app,
     urls: {
+      admin: urlFor(name).href,
       owner: urlFor(name, 'myfridge_owner', passwords.owner).href,
       app: urlFor(name, 'myfridge_app', passwords.app).href,
     },

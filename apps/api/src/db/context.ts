@@ -6,13 +6,14 @@
 // Outside apps/api/src/db the driver, raw SQL and context settings are rejected by the linter
 // (eslint.config.js), so this module is the single access point. It exports no client.
 //
-// Contexts (policies in apps/api/migrations/0002_rls.sql):
+// Contexts (policies in apps/api/migrations/0002_rls.sql and later):
 //   withHousehold     a member acting in one household; membership and role are read from the
 //                     database first, a non-member is refused before any work runs
 //   withNewHousehold  a signed-in user creating a household and becoming its admin (A-5)
 //   withUser          a signed-in user before choosing a household: own memberships
 //   withLogin         password check and registration: exactly the account with that login
 //   withSession       session lookup by token hash: exactly that session
+//   withFounderCode   founder code by its hash: exactly that code (D20)
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
@@ -41,6 +42,7 @@ export interface Database {
   withUser: <T>(userId: string, fn: Work<T>) => Promise<T>;
   withLogin: <T>(username: string, fn: Work<T>) => Promise<T>;
   withSession: <T>(tokenHash: Uint8Array, fn: Work<T>) => Promise<T>;
+  withFounderCode: <T>(codeHash: Uint8Array, fn: Work<T>) => Promise<T>;
 }
 
 export class NotAMemberError extends Error {
@@ -59,12 +61,19 @@ type Setting =
   | 'app.household_role'
   | 'app.user_id'
   | 'app.login_username'
-  | 'app.session_token_hash';
+  | 'app.session_token_hash'
+  | 'app.founder_code_hash';
 type Settings = Partial<Record<Setting, string>>;
 
 function uuid(value: string, what: string): string {
   if (!UUID.test(value)) throw new TypeError(`${what} must be a UUID`);
   return value.toLowerCase();
+}
+
+/** A SHA-256 hash as the hex text the SQL accessors decode. */
+function sha256Hex(value: Uint8Array, what: string): string {
+  if (value.length !== 32) throw new TypeError(`${what} must be 32 bytes`);
+  return Buffer.from(value).toString('hex');
 }
 
 async function apply(tx: Tx, settings: Settings): Promise<void> {
@@ -136,9 +145,8 @@ export function createDatabase(client: Sql): Database {
         return { 'app.login_username': username };
       }, fn),
     withSession: (tokenHash, fn) =>
-      run(() => {
-        if (tokenHash.length !== 32) throw new TypeError('session token hash must be 32 bytes');
-        return { 'app.session_token_hash': Buffer.from(tokenHash).toString('hex') };
-      }, fn),
+      run(() => ({ 'app.session_token_hash': sha256Hex(tokenHash, 'session token hash') }), fn),
+    withFounderCode: (codeHash, fn) =>
+      run(() => ({ 'app.founder_code_hash': sha256Hex(codeHash, 'founder code hash') }), fn),
   };
 }
