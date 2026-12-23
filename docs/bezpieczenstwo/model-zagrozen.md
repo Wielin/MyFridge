@@ -112,8 +112,9 @@ spoza zestawu (F7.1, F7.6).
 
 Końcówka karty, karta lojalnościowa, miejsce i czas zakupu. **Wpływ:** wyciek przez repozytorium.
 **Zabezpieczenia:** zdjęcia nigdy nie opuszczają telefonu w działającej aplikacji (R-2); obrazy
-testowe tylko w katalogu `/dokumenty` ignorowanym przez git, do repo trafia oczekiwany wynik JSON
-bez danych płatności (F7.1).
+testowe i oczekiwane wyniki JSON prawdziwych paragonów tylko w katalogu `/dokumenty` ignorowanym
+przez git, bo repozytorium jest publiczne, a wynik pokazuje, co kupują domownicy. Do repo trafiają
+wyłącznie paragony syntetyczne (F7.1).
 
 ### K12: Web push na iOS jest zawodny
 
