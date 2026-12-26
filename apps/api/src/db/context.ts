@@ -19,6 +19,8 @@
 //   withInvitation    an invitation by the hash of its token: exactly that one (A-6)
 //   withJoining       a signed-in user joining the household of an invitation
 //   withInvitedRegistration  a new account joining the household of an invitation
+//   withPasswordReset a person with a reset code: that code and the account it was made for (A-9)
+//   withAdminReset    the CLI making a reset code for an admin of a household (A-10)
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
@@ -33,6 +35,7 @@ export interface Member {
   role: Role;
 }
 export type Invitation = typeof schema.invitations.$inferSelect;
+export type ResetCode = typeof schema.passwordResetCodes.$inferSelect;
 type Work<T> = (tx: Tx) => Promise<T>;
 
 export interface HouseholdOptions {
@@ -80,6 +83,21 @@ export interface Database {
     tokenHash: Uint8Array,
     fn: (tx: Tx, userId: string, invitation: Invitation) => Promise<T>,
   ) => Promise<T>;
+  /**
+   * Refuses a code that was not made for the account with this login (ResetCodeNotFoundError)
+   * before any work runs; then acts as that account and holds its household exclusively. Whether
+   * the code has expired is for the caller to check.
+   */
+  withPasswordReset: <T>(
+    username: string,
+    codeHash: Uint8Array,
+    fn: (tx: Tx, code: ResetCode) => Promise<T>,
+  ) => Promise<T>;
+  /** Only for the CLI. Refuses anybody but an admin of a household (NotAnAdminError). */
+  withAdminReset: <T>(
+    username: string,
+    fn: (tx: Tx, admin: { householdId: string; userId: string }) => Promise<T>,
+  ) => Promise<T>;
 }
 
 export class NotAMemberError extends Error {
@@ -96,6 +114,20 @@ export class InvitationNotFoundError extends Error {
   }
 }
 
+export class ResetCodeNotFoundError extends Error {
+  constructor() {
+    super('there is no such reset code for this account');
+    this.name = 'ResetCodeNotFoundError';
+  }
+}
+
+export class NotAnAdminError extends Error {
+  constructor() {
+    super('no admin of a household has this login');
+    this.name = 'NotAnAdminError';
+  }
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Same rule as the users.username CHECK constraint (SPEC A-1). */
 const USERNAME = /^[a-z0-9][a-z0-9._-]{2,31}$/;
@@ -107,7 +139,9 @@ type Setting =
   | 'app.login_username'
   | 'app.session_token_hash'
   | 'app.founder_code_hash'
-  | 'app.invitation_token_hash';
+  | 'app.invitation_token_hash'
+  | 'app.reset_code_hash'
+  | 'app.admin_reset_user_id';
 type Settings = Partial<Record<Setting, string>>;
 
 function uuid(value: string, what: string): string {
@@ -161,6 +195,45 @@ async function enterInvitation(tx: Tx): Promise<Invitation> {
   if (invitation === undefined) throw new InvitationNotFoundError();
   await apply(tx, { 'app.household_id': invitation.householdId });
   return invitation;
+}
+
+/** The code named in the context, with the household of its owner locked. */
+async function enterPasswordReset(tx: Tx): Promise<ResetCode> {
+  const [found] = await tx.select().from(schema.passwordResetCodes);
+  if (found === undefined) throw new ResetCodeNotFoundError();
+  await lockHousehold(tx, found.householdId);
+  // Again: it may have been used or revoked during the wait.
+  const [code] = await tx.select().from(schema.passwordResetCodes);
+  if (code === undefined) throw new ResetCodeNotFoundError();
+  await apply(tx, { 'app.user_id': code.userId });
+  return code;
+}
+
+/** The admin with the login in the context, with the household locked and set as the current one. */
+async function enterAdminReset(tx: Tx): Promise<{ householdId: string; userId: string }> {
+  // The login context sees at most this one account.
+  const [user] = await tx.select({ id: schema.users.id }).from(schema.users);
+  if (user === undefined) throw new NotAnAdminError();
+  const householdOfAdmin = async (): Promise<string> => {
+    const [found] = await tx
+      .select({ householdId: schema.memberships.householdId })
+      .from(schema.memberships)
+      .where(and(eq(schema.memberships.userId, user.id), eq(schema.memberships.role, 'admin')));
+    if (found === undefined) throw new NotAnAdminError();
+    return found.householdId;
+  };
+  await apply(tx, { 'app.user_id': user.id });
+  await lockHousehold(tx, await householdOfAdmin());
+  // Again: the role may have changed during the wait.
+  const householdId = await householdOfAdmin();
+  // Nobody has signed in, so the rights of the account itself end here, with those of its login.
+  await apply(tx, {
+    'app.user_id': '',
+    'app.login_username': '',
+    'app.household_id': householdId,
+    'app.admin_reset_user_id': user.id,
+  });
+  return { householdId, userId: user.id };
 }
 
 export function createDatabase(client: Sql): Database {
@@ -270,5 +343,18 @@ export function createDatabase(client: Sql): Database {
         async (tx) => fn(tx, userId, await enterInvitation(tx)),
       );
     },
+    withPasswordReset: (username, codeHash, fn) =>
+      run(
+        () => ({
+          'app.login_username': loginName(username),
+          'app.reset_code_hash': sha256Hex(codeHash, 'reset code hash'),
+        }),
+        async (tx) => fn(tx, await enterPasswordReset(tx)),
+      ),
+    withAdminReset: (username, fn) =>
+      run(
+        () => ({ 'app.login_username': loginName(username) }),
+        async (tx) => fn(tx, await enterAdminReset(tx)),
+      ),
   };
 }

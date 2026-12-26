@@ -1,4 +1,4 @@
-// The API under test (PLAN F2.1-F2.4): the real application on a real PostgreSQL, with a clock
+// The API under test (PLAN F2.1-F2.5): the real application on a real PostgreSQL, with a clock
 // the test controls, called the way `web` calls it.
 //
 // Contract of the routes (web serves them under /api). Errors are JSON `{ error: <code> }`.
@@ -55,6 +55,27 @@
 //           admin, sensitive. Ends all sessions of that person (A-8).
 //   POST  /households/:householdId/leave {}                     204 + a new cookie
 //           409 last_admin
+//   POST  /households/:householdId/members/:userId/reset-code {}   201 {code, expiresAt} | 404
+//           admin, sensitive. This answer is the only place where the code appears. Valid for 15
+//           minutes, once, for that person only; a newer code replaces it, and leaving or being
+//           removed from the household ends it for good.
+//   POST  /password/reset {username, code, newPassword}         204, without a session
+//           400 weak_password (the code stays valid) | 403 invalid_reset_code | 429
+//           Ends all sessions of the account. TOTP stays on: the admin of the household replaces a
+//           forgotten password, not the second factor. An unknown login and an unknown, used,
+//           replaced and expired code give the same answer. Wrong codes are limited like wrong
+//           passwords (A-2), per account and per address.
+//   DELETE /account {password}          204 + the cookie is cleared | 403 wrong_password
+//           With TOTP on it is sensitive too: 403 step_up_required.
+//           409 last_admin | 409 household_changed (created at the same moment; try again)
+//           429 (one counter with the login)
+//   CLI: `cli reset-admin <username>` prints a code for /password/reset, and only the code, to
+//           stdout. Only for an admin of a household. Using this code also turns TOTP off and
+//           deletes the backup codes, so the admin sets TOTP up again (A-10).
+//   An admin who loses the role or goes takes the open codes of the household along.
+//   Audit: auth.reset_code_created, auth.password_reset, auth.password_reset_failed (by nobody),
+//           auth.admin_reset (the CLI, by nobody),
+//           account.deleted.
 //   A sensitive route without a step-up: 403 step_up_required.
 //   An admin without TOTP: 403 totp_setup_required everywhere except GET /session, /logout,
 //   /totp/setup and /totp/confirm.
@@ -95,6 +116,7 @@ export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
 
 export const PASSWORD = 'zielony rower jedzie nad morze';
+export const NEW_PASSWORD = 'niebieski czajnik gwizdze cicho';
 
 /** The key that encrypts TOTP secrets (B-9), the same for every application in one test file. */
 export const TOTP_KEY = randomBytes(32);
@@ -242,6 +264,11 @@ export interface Invitation {
   token: string;
 }
 
+export interface ResetCode {
+  code: string;
+  expiresAt: string;
+}
+
 /** Fails with the body, so a red test says what the API answered. */
 export function expectStatus(reply: Reply, status: number, what: string): void {
   expect(reply.status, `${what}: ${reply.text}`).toBe(status);
@@ -286,11 +313,14 @@ export class ApiHarness {
   readonly clock = new TestClock();
   readonly database: Database;
   readonly admin: Sql;
+  /** The connection the CLI gets: myfridge_app on the same database. */
+  readonly appUrl: string;
   #apps: App[] = [];
   #app: App | undefined;
 
   constructor(db: TestDatabase) {
     this.admin = db.admin;
+    this.appUrl = db.urls.app;
     this.database = createDatabase(db.app);
   }
 
@@ -362,10 +392,8 @@ export class ApiHarness {
   }
 
   /** Turns TOTP on through the API, as a person with a phone does. */
-  async enableTotp(client: Client): Promise<Totp> {
-    const setup = await client.send('POST', '/totp/setup', {
-      body: { password: PASSWORD },
-    });
+  async enableTotp(client: Client, password: string = PASSWORD): Promise<Totp> {
+    const setup = await client.send('POST', '/totp/setup', { body: { password } });
     expectStatus(setup, 200, 'TOTP setup');
     const phone = new Authenticator((setup.body as { secret: string }).secret, this.clock);
     const confirm = await client.send('POST', '/totp/confirm', { body: { code: phone.code() } });
@@ -431,6 +459,25 @@ export class ApiHarness {
     expectStatus(reply, 201, 'create an invitation');
     const invitation = reply.body as Omit<Invitation, 'token'>;
     return { ...invitation, token: new URL(invitation.url).hash.slice(1) };
+  }
+
+  /** A code that lets somebody in the household set a new password; includes the step-up. */
+  async resetCode(admin: HouseholdAccount & Totp, userId: string): Promise<ResetCode> {
+    await this.stepUp(admin);
+    const url = `/households/${admin.householdId}/members/${userId}/reset-code`;
+    const reply = await admin.client.send('POST', url, { body: {} });
+    expectStatus(reply, 201, 'create a reset code');
+    return reply.body as ResetCode;
+  }
+
+  /** What a person who forgot the password sends, by default from a new browser. */
+  resetPassword(
+    username: string,
+    code: string,
+    newPassword: string = NEW_PASSWORD,
+    client: Client = this.client(),
+  ): Promise<Reply> {
+    return client.send('POST', '/password/reset', { body: { username, code, newPassword } });
   }
 
   /** What a person without an account sends after opening the link. */

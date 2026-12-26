@@ -1,7 +1,7 @@
 // Errors of the API: what a client may learn, and what goes to the log (SPEC D-4, B-9).
 import { ZodError } from '@myfridge/schemas';
 import type { FastifyError, FastifyInstance } from 'fastify';
-import { InvitationNotFoundError, NotAMemberError } from './db/context.ts';
+import { InvitationNotFoundError, NotAMemberError, ResetCodeNotFoundError } from './db/context.ts';
 
 /** An expected refusal: `{ error: code, ...details }` with this status. */
 export class ApiError extends Error {
@@ -30,6 +30,8 @@ export const unauthorized = (): ApiError => new ApiError(401, 'unauthorized');
 export const notFound = (): ApiError => new ApiError(404, 'not_found');
 /** The same for an unknown, a used, a revoked and an expired invitation (ZN6). */
 export const invalidInvitation = (): ApiError => new ApiError(403, 'invalid_invitation');
+/** The same for an unknown login and an unknown, a used, a replaced and an expired code (ZN6). */
+export const invalidResetCode = (): ApiError => new ApiError(403, 'invalid_reset_code');
 export const tooMany = (code: string, retryAfter: number): ApiError =>
   new ApiError(429, code, { retryAfter });
 
@@ -67,7 +69,9 @@ function loggable(error: unknown): Record<string, unknown> {
 
 export function installErrorHandlers(app: FastifyInstance): void {
   app.setErrorHandler<FastifyError | ApiError | ZodError>((thrown, request, reply) => {
-    const error = thrown instanceof InvitationNotFoundError ? invalidInvitation() : thrown;
+    let error = thrown;
+    if (thrown instanceof InvitationNotFoundError) error = invalidInvitation();
+    if (thrown instanceof ResetCodeNotFoundError) error = invalidResetCode();
     if (error instanceof ApiError) {
       if (error.retryAfter !== undefined) reply.header('retry-after', String(error.retryAfter));
       return reply.code(error.status).send({ error: error.code, ...error.details });

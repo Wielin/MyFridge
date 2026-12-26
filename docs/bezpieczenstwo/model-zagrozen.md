@@ -76,7 +76,8 @@ linkiem utworzonym wcześniej (ADR 0009). Ograniczenie opisane w dokumentacji.
 ### K5: Jedyny admin traci hasło i TOTP
 
 Bez maila nie ma samoobsługowego odzyskiwania. **Wpływ:** utrata dostępu do gospodarstwa.
-**Zabezpieczenia:** kody zapasowe (A-3), wielu adminów (A-7, D15), procedura CLI z audytem (A-10).
+**Zabezpieczenia:** kody zapasowe (A-3), wielu adminów (A-7, D15), procedura CLI z audytem (A-10): jednorazowy
+kod na 15 minut, którego użycie ustawia nowe hasło i wyłącza utracone TOTP (F2.5, ADR 0010).
 
 ### K6: Token API DNS pozwala wystawiać certyfikaty dla domeny
 
@@ -184,7 +185,8 @@ Zgadywanie hasła, kradzież sesji, CSRF. **Wpływ:** dostęp do danych gospodar
 **Zabezpieczenia:** Argon2id, limity prób per konto i per IP (A-1, A-2), sesja w ciasteczku
 `HttpOnly`/`Secure`/`SameSite=Strict`, sprawdzanie `Origin` (B-5), TOTP dla admina (A-3). Samą
 skradzioną sesją nie da się włączyć TOTP ani zmienić telefonu: pierwsze wymaga hasła, drugie hasła i
-kodu. **Ryzyko szczątkowe:** kto zna hasło, może włączyć TOTP na koncie, które go nie ma, a ze skradzioną
+kodu. Usunięcie konta wymaga hasła, a przy włączonym TOTP także świeżego kodu (A-4, A-11, ADR 0010).
+**Ryzyko szczątkowe:** kto zna hasło, może włączyć TOTP na koncie, które go nie ma, a ze skradzioną
 sesją także zmienić hasło bez kodu (ADR 0008). Związane z K3.
 
 ### ZM4: Eskalacja Użytkownik → Admin (mass assignment)
@@ -300,7 +302,10 @@ limitu czasu, sesje działające po usunięciu domownika lub resecie hasła, zga
 bezczynnościowy TTL, unieważnienie wszystkich sesji przy usunięciu członka, resecie i zmianie hasła
 (A-1, A-8, A-9), kody jednorazowe losowe, w bazie jako hash, z limitem prób (F2.1, F2.3, F2.5). Sesja
 po samym haśle czeka na kod najwyżej 10 minut, a użyty kod TOTP nie działa drugi raz. Zmiana hasła
-kończy też sesję, która w tej samej chwili dostaje nowy identyfikator (ADR 0008).
+kończy też sesję, która w tej samej chwili dostaje nowy identyfikator (ADR 0008). Kod resetu ginie razem
+z członkostwem, a wszystkie kody gospodarstwa także wtedy, gdy admin traci rolę lub odchodzi (ADR 0010).
+**Ryzyko resztkowe:** admin może sam użyć kodu, który wystawił, i wejść na konto domownika bez TOTP;
+zostaje po tym ślad w audycie.
 
 ### ZN6: Enumeracja kont i zaproszeń
 
@@ -308,7 +313,7 @@ Różne odpowiedzi lub czasy odpowiedzi dla istniejącego i nieistniejącego kon
 albo kodu resetu. **Wpływ:** atakujący poznaje loginy domowników i ważne tokeny, co ułatwia ZM2 i
 ZM3. **Zabezpieczenia:** jednolity komunikat i kod odpowiedzi przy logowaniu (A-2), weryfikacja hasła
 wykonywana także dla nieistniejącego konta, jednolita odpowiedź dla nieznanego, zużytego,
-odwołanego i wygasłego tokenu (A-6), limity prób (F2.1, F2.4). **Ryzyko resztkowe:** posiadacz
+odwołanego i wygasłego tokenu (A-6) oraz kodu resetu (A-9), limity prób (F2.1, F2.4, F2.5). **Ryzyko resztkowe:** posiadacz
 ważnego zaproszenia może przy rejestracji sprawdzić, czy login jest zajęty (ADR 0009).
 
 ### ZN7: Cache i kolejka offline w przeglądarce

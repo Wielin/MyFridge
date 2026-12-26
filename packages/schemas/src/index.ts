@@ -25,6 +25,8 @@ const password = z.string().min(1).max(1024);
 const founderCode = z.string().min(1).max(128);
 /** The part of an invitation link after `#`. */
 const invitationToken = z.string().min(1).max(128);
+/** From an admin (A-9) or from the CLI (A-10). */
+const resetCode = z.string().min(1).max(128);
 /** A TOTP code or a backup code; which one, and whether it is right, the server decides. */
 const code = z.string().min(1).max(64);
 
@@ -51,6 +53,12 @@ export const changePasswordBody = z.strictObject({
   currentPassword: password,
   newPassword: password,
 });
+export const resetPasswordBody = z.strictObject({
+  username,
+  code: resetCode,
+  newPassword: password,
+});
+export const deleteAccountBody = z.strictObject({ password });
 export const createHouseholdBody = z.strictObject({
   name: label,
   founderCode: founderCode.optional(),

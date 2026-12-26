@@ -542,6 +542,52 @@ describe('[F2.1] accounts through web, with the reverse proxy on the same machin
     expect(login.status, 'login with a code').toBe(200);
   });
 
+  it('[F2.5][A-10] reset-admin from the image gives the admin access again, without the lost phone', async () => {
+    const cli = (...args: string[]): string =>
+      compose(['run', '--rm', '-T', 'api', 'dist/cli.js', ...args]).stdout;
+    const client = '203.0.113.3';
+    const account = { username: 'jedyny-admin', password };
+    const registration = {
+      ...account,
+      founderCode: cli('founder-code').trim(),
+      displayName: 'Ewa',
+    };
+    expect((await post('/register', registration, client)).status).toBe(201);
+    const cookieOf = (reply: Response): string =>
+      reply.headers.getSetCookie()[0]?.split(';')[0] ?? '';
+    let session = cookieOf(await post('/login', account, client));
+    const household = await post('/households', { name: 'Dom' }, client, session);
+    expect(household.status, 'household').toBe(201);
+    session = cookieOf(household);
+    const setup = await post('/totp/setup', { password }, client, session);
+    expect(setup.status, 'TOTP setup').toBe(200);
+    const { secret } = (await setup.json()) as { secret: string };
+    const phone = new Authenticator(secret, { now: () => new Date(), advance: () => undefined });
+    const confirm = await post('/totp/confirm', { code: phone.code() }, client, session);
+    expect(confirm.status, 'TOTP confirmation').toBe(200);
+
+    // The documented command (PLAN F2.5); the image has no pnpm.
+    const printed = cli('reset-admin', account.username);
+    expect(printed).toMatch(/^[A-Za-z0-9_-]{22,}\n$/);
+    const code = printed.trim();
+    const newPassword = 'niebieski czajnik gwizdze cicho';
+    const reset = await post(
+      '/password/reset',
+      { username: account.username, code, newPassword },
+      client,
+    );
+    expect(reset.status, 'reset').toBe(204);
+    const login = await post('/login', { ...account, password: newPassword }, client);
+    expect(login.status, 'login').toBe(200);
+    expect(await login.json()).toMatchObject({ totpRequired: false });
+
+    const events = query<{ actor: string | null }>(
+      `select actor_user_id as actor from audit_events where event_type = 'auth.admin_reset'`,
+    );
+    expect(events).toEqual([{ actor: null }]);
+    expect(compose(['logs', '--no-color']).out.includes(code), 'code in the logs').toBe(false);
+  });
+
   it('[F2.1][A-2] the limit counts the real client: a forged entry does not help, a neighbour is not blocked', async () => {
     const attacker = '203.0.113.7';
     const attempt = async (forwardedFor: string): Promise<number> => {

@@ -26,6 +26,7 @@ const TABLES = [
   'invitations',
   'login_attempts',
   'memberships',
+  'password_reset_codes',
   'sessions',
   'totp_credentials',
   'user_credentials',
@@ -273,6 +274,8 @@ describe('[F1.1][B-2] database roles', () => {
       household_grants: readWrite,
       // A-6: created, looked up, then used up or revoked (deleted); never changed or extended.
       invitations: readWrite,
+      // A-9: like invitations; not in the list of changeable columns below, so never extended.
+      password_reset_codes: readWrite,
       login_attempts: readWrite,
       // A-3: using a backup code deletes it; TOTP is replaced, never switched off by the API.
       backup_codes: readWrite,

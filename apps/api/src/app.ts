@@ -1,4 +1,4 @@
-// HTTP application factory (PLAN F0.3, F2.1-F2.4).
+// HTTP application factory (PLAN F0.3, F2.1-F2.5).
 import { eq } from 'drizzle-orm';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Database } from './db/context.ts';
@@ -11,6 +11,7 @@ import { accountRoutes } from './routes/accounts.ts';
 import { householdRoutes } from './routes/households.ts';
 import { invitationRoutes } from './routes/invitations.ts';
 import { memberRoutes } from './routes/members.ts';
+import { recoveryRoutes } from './routes/recovery.ts';
 import { totpRoutes } from './routes/totp.ts';
 import { PasswordCheck } from './services.ts';
 import { findSession, isSteppedUp, sessionTokenHash } from './sessions.ts';
@@ -121,6 +122,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
   householdRoutes(app, services);
   invitationRoutes(app, services);
   memberRoutes(app, services);
+  recoveryRoutes(app, services);
 
   return app;
 }

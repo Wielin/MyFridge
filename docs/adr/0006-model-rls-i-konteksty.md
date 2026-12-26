@@ -21,21 +21,23 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
    `user_credentials` i `sessions`. Rola właściciela też podlega politykom i bez kontekstu widzi
    0 wierszy; jedyny wyjątek to odczyt i usuwanie wpisów audytu starszych niż 90 dni (D-4, F6.1).
    Polityki są przypisane do konkretnych ról (`to myfridge_app`).
-2. **Dziesięć kontekstów, jeden moduł** (`apps/api/src/db/context.ts`), każdy to jedna transakcja z
+2. **Dwanaście kontekstów, jeden moduł** (`apps/api/src/db/context.ts`), każdy to jedna transakcja z
    ustawieniami lokalnymi:
 
-   | Kontekst                                       | Ustawienia                                                                   | Widać i wolno                                                                                        |
-   | ---------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-   | `withHousehold(household, user)`               | `app.household_id`, `app.user_id`, `app.household_role`                      | dane gospodarstwa, jego członkowie i ich konta (bez hashy haseł), własne sesje; admin więcej (pkt 3) |
-   | `withNewHousehold(user)`                       | nowy losowy `app.household_id`, rola `admin`, `app.user_id`                  | utworzenie gospodarstwa i własnego członkostwa admina (A-5)                                          |
-   | `withUser(user)`                               | `app.user_id`                                                                | własne konto, własne członkostwa i ich gospodarstwa (wybór gospodarstwa), bez zmian członkostw       |
-   | `withLogin(username)`                          | `app.login_username`                                                         | dokładnie jedno konto o tym loginie i jego hash (sprawdzenie hasła, rejestracja)                     |
-   | `withSession(tokenHash)`                       | `app.session_token_hash` (SHA-256)                                           | dokładnie jedna sesja o tym hashu (odczyt, przedłużenie, wylogowanie)                                |
-   | `withFounderCode(codeHash)`                    | `app.founder_code_hash` (SHA-256)                                            | dokładnie jeden kod założyciela o tym hashu (utworzenie w CLI, odczyt), dodany w F2.1                |
-   | `withRegistration(username, codeHash)`         | `app.login_username`, `app.founder_code_hash`, nowy losowy `app.user_id`     | nowe konto, jego hash i prawo do gospodarstwa oraz zużycie tego kodu, w jednej transakcji (F2.1)     |
-   | `withInvitation(tokenHash)`                    | `app.invitation_token_hash` (SHA-256)                                        | dokładnie jedno zaproszenie o tym hashu (F2.4, ADR 0009)                                             |
-   | `withJoining(user, tokenHash)`                 | `app.user_id`, `app.invitation_token_hash`, `app.household_id` z zaproszenia | własne członkostwo domownika w gospodarstwie z ważnego zaproszenia i zużycie tego zaproszenia (F2.4) |
-   | `withInvitedRegistration(username, tokenHash)` | jak wyżej oraz `app.login_username`, nowy losowy `app.user_id`               | to samo dla konta, które powstaje w tej transakcji (F2.4)                                            |
+   | Kontekst                                       | Ustawienia                                                                                  | Widać i wolno                                                                                        |
+   | ---------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+   | `withHousehold(household, user)`               | `app.household_id`, `app.user_id`, `app.household_role`                                     | dane gospodarstwa, jego członkowie i ich konta (bez hashy haseł), własne sesje; admin więcej (pkt 3) |
+   | `withNewHousehold(user)`                       | nowy losowy `app.household_id`, rola `admin`, `app.user_id`                                 | utworzenie gospodarstwa i własnego członkostwa admina (A-5)                                          |
+   | `withUser(user)`                               | `app.user_id`                                                                               | własne konto, własne członkostwa i ich gospodarstwa (wybór gospodarstwa), bez zmian członkostw       |
+   | `withLogin(username)`                          | `app.login_username`                                                                        | dokładnie jedno konto o tym loginie i jego hash (sprawdzenie hasła, rejestracja)                     |
+   | `withSession(tokenHash)`                       | `app.session_token_hash` (SHA-256)                                                          | dokładnie jedna sesja o tym hashu (odczyt, przedłużenie, wylogowanie)                                |
+   | `withFounderCode(codeHash)`                    | `app.founder_code_hash` (SHA-256)                                                           | dokładnie jeden kod założyciela o tym hashu (utworzenie w CLI, odczyt), dodany w F2.1                |
+   | `withRegistration(username, codeHash)`         | `app.login_username`, `app.founder_code_hash`, nowy losowy `app.user_id`                    | nowe konto, jego hash i prawo do gospodarstwa oraz zużycie tego kodu, w jednej transakcji (F2.1)     |
+   | `withInvitation(tokenHash)`                    | `app.invitation_token_hash` (SHA-256)                                                       | dokładnie jedno zaproszenie o tym hashu (F2.4, ADR 0009)                                             |
+   | `withJoining(user, tokenHash)`                 | `app.user_id`, `app.invitation_token_hash`, `app.household_id` z zaproszenia                | własne członkostwo domownika w gospodarstwie z ważnego zaproszenia i zużycie tego zaproszenia (F2.4) |
+   | `withInvitedRegistration(username, tokenHash)` | jak wyżej oraz `app.login_username`, nowy losowy `app.user_id`                              | to samo dla konta, które powstaje w tej transakcji (F2.4)                                            |
+   | `withPasswordReset(username, codeHash)`        | `app.login_username`, `app.reset_code_hash` (SHA-256), potem `app.user_id` właściciela kodu | kod resetu wystawiony dla tego loginu i własne dane tego konta (F2.5, ADR 0010)                      |
+   | `withAdminReset(username)`                     | `app.login_username`, potem `app.household_id` i `app.admin_reset_user_id`                  | tylko CLI: utworzenie kodu resetu dla admina gospodarstwa (F2.5, ADR 0010)                           |
 
 3. **Członkostwo i rola są sprawdzane w bazie.** `withHousehold` w tej samej transakcji czyta
    członkostwo pary (gospodarstwo, użytkownik); brak wiersza kończy się `NotAMemberError` przed
@@ -104,7 +106,7 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
 - Obowiązki dla Etapu 2 (API): `household_id` zawsze z sesji (B-1); ostatni admin (A-7);
   przy usuwaniu domownika najpierw sesje, potem członkostwo (A-8); jednolite odpowiedzi i
   fikcyjny hash przy logowaniu i rejestracji (enumeracja kont, A-2); dołączenie z zaproszenia
-  ma własne konteksty (F2.4, ADR 0009), a reset hasła kodem dostanie swój w F2.5. `NotAMemberError` API mapuje na jeden kod dla
+  ma własne konteksty (F2.4, ADR 0009), tak samo reset hasła kodem i awaryjne CLI (F2.5, ADR 0010). `NotAMemberError` API mapuje na jeden kod dla
   gospodarstwa nieistniejącego i obcego.
 - **Kod założyciela (F2.1, D20):** tabela `founder_codes` ma politykę tylko dla własnego kontekstu,
   więc żaden kontekst żądania, także admina gospodarstwa, nie wypisze ani nie utworzy kodów. Nie

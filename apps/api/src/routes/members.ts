@@ -1,27 +1,20 @@
-// Members of a household: roles, removing and leaving (SPEC A-7, A-8, A-1, A-4; PLAN F2.4;
-// ADR 0009). Every change holds the household exclusively, so there is always an admin left.
+// Members of a household: roles, removing, leaving and reset codes (SPEC A-7, A-8, A-9, A-1, A-4;
+// PLAN F2.4, F2.5; ADR 0009, 0010). Every change holds the household exclusively, so there is
+// always an admin left.
 import { emptyBody, householdParams, memberParams } from '@myfridge/schemas';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { lockAccount, type Member, type Role, type Tx } from '../db/context.ts';
 import { memberships, sessions, users } from '../db/schema.ts';
-import { ApiError, notFound, unauthorized } from '../errors.ts';
+import { notFound, unauthorized } from '../errors.ts';
 import { householdAccess } from '../household-access.ts';
-import { revokeAllInvitations } from '../invitations.ts';
+import { releaseAdmin } from '../membership.ts';
+import { createResetCode } from '../reset-codes.ts';
 import { audit, sessionOf, type Services } from '../services.ts';
 import { deleteOtherSessions, lockSession, rotateSession, sessionCookie } from '../sessions.ts';
 
 const membershipOf = (householdId: string, userId: string) =>
   and(eq(memberships.householdId, householdId), eq(memberships.userId, userId));
-
-/** Refuses to take the only admin away (A-7); needs the household exclusively. */
-async function keepAnAdmin(tx: Tx, householdId: string): Promise<void> {
-  const admins = await tx
-    .select({ userId: memberships.userId })
-    .from(memberships)
-    .where(and(eq(memberships.householdId, householdId), eq(memberships.role, 'admin')));
-  if (admins.length < 2) throw new ApiError(409, 'last_admin');
-}
 
 export function memberRoutes(app: FastifyInstance, services: Services): void {
   const { database, now } = services;
@@ -37,10 +30,10 @@ export function memberRoutes(app: FastifyInstance, services: Services): void {
   } as const;
 
   /** Runs `change` on the member in the path, with their present role. */
-  const onMember = (
+  const onMember = <T>(
     request: FastifyRequest,
-    change: (tx: Tx, admin: Member, target: { userId: string; role: Role }) => Promise<void>,
-  ): Promise<void> => {
+    change: (tx: Tx, admin: Member, target: { userId: string; role: Role }) => Promise<T>,
+  ): Promise<T> => {
     emptyBody.parse(request.body ?? {});
     return managing(request, async (tx, admin, { userId }) => {
       await lockSession(tx, sessionOf(request));
@@ -49,7 +42,7 @@ export function memberRoutes(app: FastifyInstance, services: Services): void {
         .from(memberships)
         .where(membershipOf(admin.householdId, userId));
       if (target === undefined) throw notFound();
-      await change(tx, admin, target);
+      return change(tx, admin, target);
     });
   };
 
@@ -67,10 +60,7 @@ export function memberRoutes(app: FastifyInstance, services: Services): void {
     onMember(request, async (tx, admin, target) => {
       if (target.role === role) return;
       const { householdId, userId: actorUserId } = admin;
-      if (role === 'member') {
-        await keepAnAdmin(tx, householdId);
-        await revokeAllInvitations(tx, admin, now());
-      }
+      if (role === 'member') await releaseAdmin(tx, admin, now());
       await signOut(tx, target.userId);
       await tx.update(memberships).set({ role }).where(membershipOf(householdId, target.userId));
       await audit(tx, role === 'admin' ? 'member.promoted' : 'member.demoted', {
@@ -123,10 +113,7 @@ export function memberRoutes(app: FastifyInstance, services: Services): void {
     async (request, reply) => {
       await onMember(request, async (tx, admin, target) => {
         const { householdId, userId: actorUserId } = admin;
-        if (target.role === 'admin') {
-          await keepAnAdmin(tx, householdId);
-          await revokeAllInvitations(tx, admin, now());
-        }
+        if (target.role === 'admin') await releaseAdmin(tx, admin, now());
         await signOut(tx, target.userId);
         await tx.delete(memberships).where(membershipOf(householdId, target.userId));
         await audit(tx, 'member.removed', {
@@ -140,6 +127,17 @@ export function memberRoutes(app: FastifyInstance, services: Services): void {
   );
 
   app.post(
+    '/households/:householdId/members/:userId/reset-code',
+    { config: { access } },
+    async (request, reply) => {
+      const { code, expiresAt } = await onMember(request, (tx, admin, target) =>
+        createResetCode(tx, admin, target.userId, now()),
+      );
+      return reply.code(201).send({ code, expiresAt: expiresAt.toISOString() });
+    },
+  );
+
+  app.post(
     '/households/:householdId/leave',
     { config: { access: { kind: 'household', role: 'member', ids } } },
     async (request, reply) => {
@@ -149,10 +147,7 @@ export function memberRoutes(app: FastifyInstance, services: Services): void {
       const rotated = await leaving(request, async (tx, member) => {
         const { householdId, userId, role } = member;
         await lockSession(tx, session);
-        if (role === 'admin') {
-          await keepAnAdmin(tx, householdId);
-          await revokeAllInvitations(tx, member, at);
-        }
+        if (role === 'admin') await releaseAdmin(tx, member, at);
         await tx.delete(memberships).where(membershipOf(householdId, userId));
         await audit(tx, 'member.left', { actorUserId: userId, householdId });
         // Other rights: a new identifier here, a new login everywhere else (A-1).

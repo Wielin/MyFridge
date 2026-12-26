@@ -87,6 +87,17 @@ gospodarstwo zakłada potem w aplikacji:
 docker compose run --rm api dist/cli.js founder-code
 ```
 
+### Jedyny admin bez hasła lub TOTP (A-10)
+
+Polecenie wypisuje jednorazowy kod (ważny 15 minut, w bazie tylko hash) dla admina o podanym loginie.
+Admin podaje go razem z nowym hasłem. Użycie kodu kończy wszystkie jego sesje, wyłącza utracone
+TOTP i kasuje kody zapasowe, więc po zalogowaniu trzeba ustawić TOTP od nowa. Uruchomienie polecenia
+trafia do dziennika audytu:
+
+```bash
+docker compose run --rm api dist/cli.js reset-admin LOGIN
+```
+
 ### Wolumen bazy sprzed F2.1
 
 Taki wolumen ma `myfridge_owner` jako superużytkownika, a roli `postgres` w nim nie ma, więc

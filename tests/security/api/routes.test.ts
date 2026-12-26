@@ -1,4 +1,4 @@
-// PLAN F2.2-F2.4: authorization of every route of the API (SPEC A-3, A-4, B-1, B-3, SPEC §6.1):
+// PLAN F2.2-F2.5: authorization of every route of the API (SPEC A-3, A-4, B-1, B-3, SPEC §6.1):
 // IDOR between households, roles, sessions, TOTP, step-up and mass assignment. The routes come from the router, the cases
 // from the table below; a route without a case fails the first test.
 //
@@ -11,6 +11,7 @@ import { listRoutes, type RouteInfo } from '../../../apps/api/src/route-registry
 import {
   expectStatus,
   HOUR,
+  NEW_PASSWORD,
   PASSWORD,
   type Client,
   uniqueUsername,
@@ -101,6 +102,17 @@ describe('[F2.2][B-1] authorization of every route', () => {
       kind: 'account',
       body: () => ({ currentPassword: PASSWORD, newPassword: 'niebieski czajnik gwizdze cicho' }),
     },
+    'POST /password/reset': {
+      kind: 'public',
+      body: () => ({ username: 'nikt', code: 'A'.repeat(43), newPassword: NEW_PASSWORD }),
+      caller: async () => {
+        const founder = await getApi().founder();
+        const { id, username } = await getApi().member(founder.householdId);
+        const { code } = await getApi().resetCode(founder, id);
+        return { client: getApi().client(), body: { username, code, newPassword: NEW_PASSWORD } };
+      },
+    },
+    'DELETE /account': { kind: 'account', body: () => ({ password: PASSWORD }) },
     'POST /totp/setup': { kind: 'account', body: () => ({ password: PASSWORD }) },
     'POST /totp/confirm': {
       kind: 'account',
@@ -220,6 +232,14 @@ describe('[F2.2][B-1] authorization of every route', () => {
       body: () => ({}),
       prepare: () => newMember('member'),
     },
+    'POST /households/:householdId/members/:userId/reset-code': {
+      kind: 'household',
+      role: 'admin',
+      stepUp: true,
+      ids: memberIds,
+      body: () => ({}),
+      prepare: () => newMember('member'),
+    },
     'POST /households/:householdId/leave': {
       kind: 'household',
       role: 'member',
@@ -310,6 +330,11 @@ describe('[F2.2][B-1] authorization of every route', () => {
         where m.household_id = h.id) as members,
       (select jsonb_agg(to_jsonb(i) order by i.id) from invitations i
         where i.household_id = h.id) as invitations,
+      (select jsonb_agg(to_jsonb(r) order by r.user_id) from password_reset_codes r
+        where r.household_id = h.id) as reset_codes,
+      (select jsonb_agg(c.password_hash order by c.user_id)
+        from user_credentials c join memberships m using (user_id)
+        where m.household_id = h.id) as password_hashes,
       (select jsonb_agg(encode(s.token_hash, 'hex') order by s.token_hash)
         from sessions s join memberships m using (user_id)
         where m.household_id = h.id) as sessions,
@@ -413,6 +438,10 @@ describe('[F2.2][B-1] authorization of every route', () => {
              (select count(*)::int from users) as users,
              (select count(*)::int from sessions) as sessions,
              (select count(*)::int from invitations) as invitations,
+             (select jsonb_agg(code_hash order by code_hash) from password_reset_codes)
+               as reset_codes,
+             (select jsonb_agg(password_hash order by user_id) from user_credentials)
+               as password_hashes,
              (select jsonb_agg(jsonb_build_array(user_id, secret, pending_secret) order by user_id)
                from totp_credentials) as totp,
              (select jsonb_agg(code_hash order by code_hash) from backup_codes) as backup_codes`),
@@ -516,6 +545,8 @@ describe('[F2.2][B-1] authorization of every route', () => {
         // SPEC A-4: giving the role of admin, removing a member.
         'POST /households/:householdId/members/:userId/promote',
         'DELETE /households/:householdId/members/:userId',
+        // SPEC A-4: generating a reset code.
+        'POST /households/:householdId/members/:userId/reset-code',
       ]),
     );
     expect(

@@ -216,6 +216,15 @@ export async function isTotpEnabled(tx: Tx, userId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
+/** Only for a code from the CLI (A-10): the phone and the backup codes are lost. */
+export async function turnTotpOff(tx: Tx, userId: string): Promise<void> {
+  await tx
+    .update(totpCredentials)
+    .set({ secret: null, pendingSecret: null, lastUsedStep: null, ...NO_FAILURES })
+    .where(eq(totpCredentials.userId, userId));
+  await tx.delete(backupCodes).where(eq(backupCodes.userId, userId));
+}
+
 /** Replaces all backup codes; the only moment the new ones exist in the clear. */
 export async function renewBackupCodes(tx: Tx, userId: string): Promise<string[]> {
   // Two renewals at once would otherwise leave both sets valid.

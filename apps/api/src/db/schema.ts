@@ -4,6 +4,7 @@ import {
   bigint,
   boolean,
   customType,
+  foreignKey,
   integer,
   pgTable,
   primaryKey,
@@ -110,6 +111,29 @@ export const invitations = pgTable('invitations', {
   createdAt: createdAt(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 });
+
+/**
+ * Codes for a forgotten password (A-9, A-10), one per account; only the hash. Using one deletes it,
+ * and so does the end of the membership.
+ */
+export const passwordResetCodes = pgTable(
+  'password_reset_codes',
+  {
+    userId: uuid('user_id').primaryKey(),
+    householdId: uuid('household_id').notNull(),
+    codeHash: bytea('code_hash').notNull().unique(),
+    createdAt: createdAt(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    /** From the CLI: using the code also turns TOTP off. */
+    clearsTotp: boolean('clears_totp').notNull().default(false),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.householdId, table.userId],
+      foreignColumns: [memberships.householdId, memberships.userId],
+    }).onDelete('cascade'),
+  ],
+);
 
 /** The right to create one household, from registering with a founder code (D-F2-3). */
 export const householdGrants = pgTable('household_grants', {

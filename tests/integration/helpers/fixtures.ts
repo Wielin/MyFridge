@@ -139,6 +139,19 @@ export async function createInvitation(
   return { id: row.id, tokenHash };
 }
 
+/** A reset code (A-9) for a member, valid for 10 minutes; only its hash exists. */
+export async function createResetCode(
+  admin: Sql,
+  householdId: string,
+  userId: string,
+): Promise<Buffer> {
+  const codeHash = randomBytes(32);
+  await admin`
+    insert into password_reset_codes (user_id, household_id, code_hash, created_at, expires_at)
+    values (${userId}, ${householdId}, ${codeHash}, now(), now() + interval '10 minutes')`;
+  return codeHash;
+}
+
 export interface HouseholdFixture {
   household: HouseholdRow;
   admin: UserRow;

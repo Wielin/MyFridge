@@ -16,6 +16,7 @@ import { errorOf, useTestDatabase, type TestDatabase } from '../helpers/db.ts';
 import {
   createFounderCode,
   createInvitation,
+  createResetCode,
   twoHouseholds,
   type HouseholdFixture,
 } from '../helpers/fixtures.ts';
@@ -225,6 +226,7 @@ describe('[F2.1][B-2] founder codes under RLS', () => {
     expect(tables.length).toBeGreaterThanOrEqual(6);
     const own = await createFounderCode(db.admin);
     await createInvitation(db.admin, a.household.id);
+    await createResetCode(db.admin, a.household.id, a.member.id);
     for (const { name } of tables) {
       const count = sql`select count(*)::int as n from ${sql.identifier(name)}`;
       const [seeded] = await db.admin<{ n: number }[]>`

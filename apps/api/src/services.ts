@@ -29,6 +29,10 @@ export type AuditEvent =
   | 'auth.login_failed'
   | 'auth.logged_out'
   | 'auth.password_changed'
+  | 'auth.password_reset'
+  | 'auth.password_reset_failed'
+  | 'auth.reset_code_created'
+  | 'auth.admin_reset'
   | 'auth.totp_enabled'
   | 'auth.totp_replaced'
   | 'auth.totp_failed'
@@ -36,6 +40,7 @@ export type AuditEvent =
   | 'auth.backup_code_used'
   | 'auth.stepped_up'
   | 'auth.step_up_failed'
+  | 'account.deleted'
   | 'household.created'
   | 'household.renamed'
   | 'invitation.created'
@@ -72,8 +77,9 @@ export interface Services {
 }
 
 /**
- * The one place that checks a password, so that every check is limited per account and per
- * address (A-2) and costs the same whether the account exists or not (ZN6).
+ * The one place that checks what opens an account without a session, a password or a reset code, so
+ * that every check is limited per account and per address (A-2, ZN5), with one counter, and does
+ * not show whether the account exists (ZN6).
  */
 export class PasswordCheck {
   readonly #database: Database;
@@ -95,32 +101,49 @@ export class PasswordCheck {
     await this.#decoy;
   }
 
-  /** Undefined: wrong password or no such account. Throws 429 when the limit is reached. */
-  async verify(username: string, password: string, ip: string): Promise<Verified | undefined> {
+  /**
+   * Counts an attempt and runs `check`; undefined from it is a failure. Throws 429 when the limit
+   * is reached, without running it.
+   */
+  async limited<T>(
+    username: string,
+    ip: string,
+    check: () => Promise<T | undefined>,
+  ): Promise<T | undefined> {
     const now = this.#now();
     const byAddress = this.#addresses.count(ip, now);
     if (!byAddress.allowed) throw tooMany('too_many_attempts', byAddress.retryAfterSeconds);
 
-    const { attempt, account } = await this.#database.withLogin(username, async (tx) => ({
-      attempt: await countAccountAttempt(tx, username, now),
-      // The login context sees at most this one account.
-      account: (await tx.select().from(userCredentials))[0],
-    }));
+    const attempt = await this.#database.withLogin(username, (tx) =>
+      countAccountAttempt(tx, username, now),
+    );
     if (!attempt.allowed) {
-      // No password was checked, so this is not a failure of the address.
+      // Nothing was checked, so this is not a failure of the address.
       this.#addresses.takeBack(ip);
       throw tooMany('too_many_attempts', attempt.retryAfterSeconds);
     }
 
-    await this.prepare();
-    const encoded = account?.passwordHash ?? (await this.#decoy) ?? '';
-    const matches = await this.#passwords.verify(encoded, normalizePassword(password));
-    if (!matches || account === undefined) return undefined;
-
+    const result = await check();
+    if (result === undefined) return undefined;
     this.#addresses.takeBack(ip);
     // Without WHERE: the policy leaves the counter of this account and the ones over a day old.
     await this.#database.withLogin(username, (tx) => tx.delete(loginAttempts));
-    return { userId: account.userId, passwordHash: account.passwordHash };
+    return result;
+  }
+
+  /** Undefined: wrong password or no such account. Throws 429 when the limit is reached. */
+  verify(username: string, password: string, ip: string): Promise<Verified | undefined> {
+    return this.limited(username, ip, async () => {
+      // The login context sees at most this one account.
+      const [account] = await this.#database.withLogin(username, (tx) =>
+        tx.select().from(userCredentials),
+      );
+      await this.prepare();
+      const encoded = account?.passwordHash ?? (await this.#decoy) ?? '';
+      const matches = await this.#passwords.verify(encoded, normalizePassword(password));
+      if (!matches || account === undefined) return undefined;
+      return { userId: account.userId, passwordHash: account.passwordHash };
+    });
   }
 }
 

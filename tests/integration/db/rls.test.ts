@@ -26,6 +26,7 @@ import {
   createFounderCode,
   createInvitation,
   createLoginAttempts,
+  createResetCode,
   createSession,
   createUser,
   twoHouseholds,
@@ -82,6 +83,7 @@ describe('[F1.2][B-2] row-level security on every table', () => {
       'invitations',
       'login_attempts',
       'memberships',
+      'password_reset_codes',
       'sessions',
       'totp_credentials',
       'user_credentials',
@@ -110,6 +112,7 @@ describe('[F1.2][B-2] row-level security on every table', () => {
   it('[F1.2][B-2] without context myfridge_app sees 0 rows in every table', async () => {
     await createFounderCode(db.admin);
     await createInvitation(db.admin, a.household.id);
+    await createResetCode(db.admin, a.household.id, a.member.id);
     for (const table of await appTables(db)) {
       expect(await countAs(db.admin, table), `${table} seeded`).toBeGreaterThan(0);
       expect(await countAs(db.app, table), table).toBe(0);
@@ -119,6 +122,7 @@ describe('[F1.2][B-2] row-level security on every table', () => {
   it('[F1.2][B-2] RLS is forced: the owner role sees 0 rows without context too', async () => {
     await createFounderCode(db.admin);
     await createInvitation(db.admin, a.household.id);
+    await createResetCode(db.admin, a.household.id, a.admin.id);
     for (const table of await appTables(db)) {
       expect(await countAs(db.owner, table), table).toBe(0);
     }
