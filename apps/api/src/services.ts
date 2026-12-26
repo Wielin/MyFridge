@@ -37,13 +37,20 @@ export type AuditEvent =
   | 'auth.stepped_up'
   | 'auth.step_up_failed'
   | 'household.created'
-  | 'household.renamed';
+  | 'household.renamed'
+  | 'invitation.created'
+  | 'invitation.revoked'
+  | 'member.joined'
+  | 'member.left'
+  | 'member.promoted'
+  | 'member.demoted'
+  | 'member.removed';
 
 /** Identifiers and the event type only (D-4). No RETURNING: the app cannot read some of them. */
 export async function audit(
   tx: Tx,
   eventType: AuditEvent,
-  who: { actorUserId?: string; householdId?: string } = {},
+  who: { actorUserId?: string; householdId?: string; subjectId?: string } = {},
 ): Promise<void> {
   await tx.insert(auditEvents).values({ eventType, ...who });
 }
@@ -56,6 +63,8 @@ export interface Verified {
 
 export interface Services {
   database: Database;
+  /** The address of the application, for links (ZN3); never taken from a request. */
+  appOrigin: string;
   now: () => Date;
   passwords: PasswordHasher;
   passwordCheck: PasswordCheck;

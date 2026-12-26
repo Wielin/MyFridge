@@ -1,7 +1,7 @@
 // Errors of the API: what a client may learn, and what goes to the log (SPEC D-4, B-9).
 import { ZodError } from '@myfridge/schemas';
 import type { FastifyError, FastifyInstance } from 'fastify';
-import { NotAMemberError } from './db/context.ts';
+import { InvitationNotFoundError, NotAMemberError } from './db/context.ts';
 
 /** An expected refusal: `{ error: code, ...details }` with this status. */
 export class ApiError extends Error {
@@ -28,6 +28,8 @@ export class ApiError extends Error {
 export const unauthorized = (): ApiError => new ApiError(401, 'unauthorized');
 /** The same for a foreign resource and for one that does not exist (B-1). */
 export const notFound = (): ApiError => new ApiError(404, 'not_found');
+/** The same for an unknown, a used, a revoked and an expired invitation (ZN6). */
+export const invalidInvitation = (): ApiError => new ApiError(403, 'invalid_invitation');
 export const tooMany = (code: string, retryAfter: number): ApiError =>
   new ApiError(429, code, { retryAfter });
 
@@ -64,7 +66,8 @@ function loggable(error: unknown): Record<string, unknown> {
 }
 
 export function installErrorHandlers(app: FastifyInstance): void {
-  app.setErrorHandler<FastifyError | ApiError | ZodError>((error, request, reply) => {
+  app.setErrorHandler<FastifyError | ApiError | ZodError>((thrown, request, reply) => {
+    const error = thrown instanceof InvitationNotFoundError ? invalidInvitation() : thrown;
     if (error instanceof ApiError) {
       if (error.retryAfter !== undefined) reply.header('retry-after', String(error.retryAfter));
       return reply.code(error.status).send({ error: error.code, ...error.details });

@@ -95,7 +95,8 @@ services:
       PGDATABASE: myfridge
       PGUSER: myfridge_app
       PGPASSWORD: ${MYFRIDGE_APP_PASSWORD:?set MYFRIDGE_APP_PASSWORD in .env (see .env.example)}
-      # Required, without a default: the Origin check (B-5) and the limit per address (ZN2).
+      # Required, without a default: the Origin check (B-5) with invitation links (ZN3), and the
+      # limit per address (ZN2).
       APP_ORIGIN: ${APP_ORIGIN:?set APP_ORIGIN in .env (see .env.example)}
       TRUSTED_PROXY: ${TRUSTED_PROXY:?set TRUSTED_PROXY in .env (see .env.example)}
       # B-9: encrypts TOTP secrets. Only the API gets it, so a copy of the database is not enough.
@@ -133,6 +134,8 @@ services:
     user: '101:101'
     environment:
       NGINX_ENTRYPOINT_QUIET_LOGS: '1'
+      # The only host name web answers to (ZN3).
+      APP_ORIGIN: ${APP_ORIGIN:?set APP_ORIGIN in .env (see .env.example)}
     read_only: true
     tmpfs:
       - /tmp:mode=1777,size=16m

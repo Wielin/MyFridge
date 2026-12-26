@@ -16,6 +16,9 @@
 //   withSession       session lookup by token hash: exactly that session
 //   withFounderCode   founder code by its hash: exactly that code (D20)
 //   withRegistration  a new account and the founder code it uses up, in one transaction (A-1)
+//   withInvitation    an invitation by the hash of its token: exactly that one (A-6)
+//   withJoining       a signed-in user joining the household of an invitation
+//   withInvitedRegistration  a new account joining the household of an invitation
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
@@ -29,13 +32,23 @@ export interface Member {
   userId: string;
   role: Role;
 }
+export type Invitation = typeof schema.invitations.$inferSelect;
 type Work<T> = (tx: Tx) => Promise<T>;
+
+export interface HouseholdOptions {
+  /**
+   * For changes of members, roles and invitations: one at a time per household. The role is read
+   * after the wait, so two admins cannot act on each other at once (A-7).
+   */
+  exclusive?: boolean;
+}
 
 export interface Database {
   withHousehold: <T>(
     householdId: string,
     userId: string,
     fn: (tx: Tx, member: Member) => Promise<T>,
+    options?: HouseholdOptions,
   ) => Promise<T>;
   withNewHousehold: <T>(
     userId: string,
@@ -51,12 +64,35 @@ export interface Database {
     codeHash: Uint8Array,
     fn: (tx: Tx, userId: string) => Promise<T>,
   ) => Promise<T>;
+  withInvitation: <T>(tokenHash: Uint8Array, fn: Work<T>) => Promise<T>;
+  /**
+   * Both joining contexts refuse a token without an invitation (InvitationNotFoundError) before
+   * any work runs, and hold the household exclusively. Whether the invitation has expired is
+   * for the caller to check.
+   */
+  withJoining: <T>(
+    userId: string,
+    tokenHash: Uint8Array,
+    fn: (tx: Tx, invitation: Invitation) => Promise<T>,
+  ) => Promise<T>;
+  withInvitedRegistration: <T>(
+    username: string,
+    tokenHash: Uint8Array,
+    fn: (tx: Tx, userId: string, invitation: Invitation) => Promise<T>,
+  ) => Promise<T>;
 }
 
 export class NotAMemberError extends Error {
   constructor() {
     super('user is not a member of this household');
     this.name = 'NotAMemberError';
+  }
+}
+
+export class InvitationNotFoundError extends Error {
+  constructor() {
+    super('there is no invitation with this token');
+    this.name = 'InvitationNotFoundError';
   }
 }
 
@@ -70,7 +106,8 @@ type Setting =
   | 'app.user_id'
   | 'app.login_username'
   | 'app.session_token_hash'
-  | 'app.founder_code_hash';
+  | 'app.founder_code_hash'
+  | 'app.invitation_token_hash';
 type Settings = Partial<Record<Setting, string>>;
 
 function uuid(value: string, what: string): string {
@@ -96,6 +133,36 @@ async function apply(tx: Tx, settings: Settings): Promise<void> {
   }
 }
 
+/**
+ * One change of members at a time per household, until the end of the transaction. An advisory
+ * lock, because a plain member or an invited person may not lock the row of the household. It is
+ * always taken before the lock of an account (lockSession), so the two never deadlock.
+ */
+async function lockHousehold(tx: Tx, householdId: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${householdId}, 0))`);
+}
+
+/**
+ * One change of the sessions of an account at a time, until the end of the transaction. An
+ * advisory lock, because an admin who ends the sessions of a member may not lock their row. After
+ * the lock of the household. Only somebody who holds the household takes two of these.
+ */
+export async function lockAccount(tx: Tx, userId: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${userId}, 1))`);
+}
+
+/** The invitation named in the context, with its household locked and set as the current one. */
+async function enterInvitation(tx: Tx): Promise<Invitation> {
+  const [found] = await tx.select().from(schema.invitations);
+  if (found === undefined) throw new InvitationNotFoundError();
+  await lockHousehold(tx, found.householdId);
+  // Again: it may have been used or revoked during the wait.
+  const [invitation] = await tx.select().from(schema.invitations);
+  if (invitation === undefined) throw new InvitationNotFoundError();
+  await apply(tx, { 'app.household_id': invitation.householdId });
+  return invitation;
+}
+
 export function createDatabase(client: Sql): Database {
   const db = drizzle(client, { schema });
 
@@ -114,7 +181,7 @@ export function createDatabase(client: Sql): Database {
   };
 
   return {
-    withHousehold: (householdId, userId, fn) =>
+    withHousehold: (householdId, userId, fn, { exclusive = false } = {}) =>
       run(
         () => ({
           'app.household_id': uuid(householdId, 'householdId'),
@@ -122,16 +189,26 @@ export function createDatabase(client: Sql): Database {
         }),
         async (tx) => {
           // Visible through memberships_select (own membership). No row: not a member.
-          const [membership] = await tx
-            .select({ role: schema.memberships.role })
-            .from(schema.memberships)
-            .where(
-              and(
-                eq(schema.memberships.householdId, householdId.toLowerCase()),
-                eq(schema.memberships.userId, userId.toLowerCase()),
-              ),
-            );
-          if (membership === undefined) throw new NotAMemberError();
+          const ownMembership = async (): Promise<{ role: Role }> => {
+            const [found] = await tx
+              .select({ role: schema.memberships.role })
+              .from(schema.memberships)
+              .where(
+                and(
+                  eq(schema.memberships.householdId, householdId.toLowerCase()),
+                  eq(schema.memberships.userId, userId.toLowerCase()),
+                ),
+              );
+            if (found === undefined) throw new NotAMemberError();
+            return found;
+          };
+          // Before the lock, so that a stranger cannot hold up the changes of a household.
+          let membership = await ownMembership();
+          if (exclusive) {
+            await lockHousehold(tx, householdId.toLowerCase());
+            // Again: the role may have changed during the wait.
+            membership = await ownMembership();
+          }
           await apply(tx, { 'app.household_role': membership.role });
           return fn(tx, {
             householdId: householdId.toLowerCase(),
@@ -170,6 +247,27 @@ export function createDatabase(client: Sql): Database {
           'app.user_id': userId,
         }),
         (tx) => fn(tx, userId),
+      );
+    },
+    withInvitation: (tokenHash, fn) =>
+      run(() => ({ 'app.invitation_token_hash': sha256Hex(tokenHash, 'invitation hash') }), fn),
+    withJoining: (userId, tokenHash, fn) =>
+      run(
+        () => ({
+          'app.user_id': uuid(userId, 'userId'),
+          'app.invitation_token_hash': sha256Hex(tokenHash, 'invitation hash'),
+        }),
+        async (tx) => fn(tx, await enterInvitation(tx)),
+      ),
+    withInvitedRegistration: (username, tokenHash, fn) => {
+      const userId = randomUUID();
+      return run(
+        () => ({
+          'app.login_username': loginName(username),
+          'app.user_id': userId,
+          'app.invitation_token_hash': sha256Hex(tokenHash, 'invitation hash'),
+        }),
+        async (tx) => fn(tx, userId, await enterInvitation(tx)),
       );
     },
   };

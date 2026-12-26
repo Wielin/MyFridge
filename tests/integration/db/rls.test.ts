@@ -24,6 +24,7 @@ import { errorOf, useTestDatabase, type TestDatabase } from '../helpers/db.ts';
 import {
   createAuditEvent,
   createFounderCode,
+  createInvitation,
   createLoginAttempts,
   createSession,
   createUser,
@@ -78,6 +79,7 @@ describe('[F1.2][B-2] row-level security on every table', () => {
       'founder_codes',
       'household_grants',
       'households',
+      'invitations',
       'login_attempts',
       'memberships',
       'sessions',
@@ -107,6 +109,7 @@ describe('[F1.2][B-2] row-level security on every table', () => {
 
   it('[F1.2][B-2] without context myfridge_app sees 0 rows in every table', async () => {
     await createFounderCode(db.admin);
+    await createInvitation(db.admin, a.household.id);
     for (const table of await appTables(db)) {
       expect(await countAs(db.admin, table), `${table} seeded`).toBeGreaterThan(0);
       expect(await countAs(db.app, table), table).toBe(0);
@@ -115,6 +118,7 @@ describe('[F1.2][B-2] row-level security on every table', () => {
 
   it('[F1.2][B-2] RLS is forced: the owner role sees 0 rows without context too', async () => {
     await createFounderCode(db.admin);
+    await createInvitation(db.admin, a.household.id);
     for (const table of await appTables(db)) {
       expect(await countAs(db.owner, table), table).toBe(0);
     }
@@ -644,14 +648,16 @@ describe('[F1.2][A-7] membership is verified and roles are enforced in the datab
     const taken = /duplicate key|unique constraint/;
     for (const { id } of [a.admin, a.member]) {
       expect(await errorOf(newHousehold(id, 'Drugi dom'))).toMatch(taken);
-      // Nor does the admin of another household pull the account in.
+      // Nor does the admin of another household pull the account in: an admin adds nobody
+      // directly (D21, PLAN D-F2-2). The unique key on the way in by invitation is tested in
+      // invitations.test.ts.
       const pulled = as(
         b,
         'admin',
       )((tx) =>
         tx.insert(memberships).values({ householdId: b.household.id, userId: id, role: 'member' }),
       );
-      expect(await errorOf(pulled)).toMatch(taken);
+      expect(await errorOf(pulled)).toMatch(/row-level security/);
       expect(await membershipsOf(id)).toBe(1);
     }
     const [left] = await db.admin<{ n: number }[]>`
@@ -735,14 +741,18 @@ describe('[F1.2][A-7] membership is verified and roles are enforced in the datab
   it('[F1.2][A-8] an admin manages members and signs out a member; a member can leave', async () => {
     const newcomer = await createUser(db.admin);
     const leaver = await createUser(db.admin);
-    await db.admin`insert into memberships (household_id, user_id, role)
-                   values (${b.household.id}, ${leaver.id}, 'member')`;
     const asAdmin = as(b, 'admin');
-    await asAdmin((tx) =>
+    // D21, PLAN D-F2-2: members come only by invitation, never added by the admin.
+    const added = asAdmin((tx) =>
       tx
         .insert(memberships)
         .values({ householdId: b.household.id, userId: newcomer.id, role: 'member' }),
     );
+    expect(await errorOf(added)).toMatch(/row-level security/);
+    for (const { id } of [newcomer, leaver]) {
+      await db.admin`insert into memberships (household_id, user_id, role)
+                     values (${b.household.id}, ${id}, 'member')`;
+    }
     const promoted = await asAdmin((tx) =>
       tx
         .update(memberships)

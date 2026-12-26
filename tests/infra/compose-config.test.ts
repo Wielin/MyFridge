@@ -278,6 +278,11 @@ describe('[F2.1] settings of the API (B-5, ZN2)', () => {
     expect(env.TRUSTED_PROXY).toMatch(/^\$\{TRUSTED_PROXY:\?[^}]+\}$/);
   });
 
+  it('[F2.4][ZN3] web gets the address of the application from .env, required', () => {
+    const env = Object.fromEntries(envEntries(service('web')));
+    expect(env.APP_ORIGIN).toMatch(/^\$\{APP_ORIGIN:\?[^}]+\}$/);
+  });
+
   it('[F2.3][B-9] only the API gets the key that encrypts TOTP secrets, from .env and required', () => {
     const env = Object.fromEntries(envEntries(service('api')));
     expect(env.TOTP_ENCRYPTION_KEY).toMatch(/^\$\{TOTP_ENCRYPTION_KEY:\?[^}]+\}$/);

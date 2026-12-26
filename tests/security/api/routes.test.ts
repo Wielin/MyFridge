@@ -1,22 +1,26 @@
-// PLAN F2.2, F2.3: authorization of every route of the API (SPEC A-3, A-4, B-1, B-3, SPEC §6.1):
+// PLAN F2.2-F2.4: authorization of every route of the API (SPEC A-3, A-4, B-1, B-3, SPEC §6.1):
 // IDOR between households, roles, sessions, TOTP, step-up and mass assignment. The routes come from the router, the cases
 // from the table below; a route without a case fails the first test.
 //
 // A new route needs an entry in CASES. For a household route it says how to call it on a resource
 // of household A; the tests then call it as A, as the admin of household B and as a plain member.
+// A route that uses its resource up (e.g. removes a member) says in `prepare` how to make a new one.
 import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { listRoutes, type RouteInfo } from '../../../apps/api/src/route-registry.ts';
 import {
   expectStatus,
+  HOUR,
   PASSWORD,
   type Client,
+  uniqueUsername,
   useApi,
   type HouseholdAccount,
   type Method,
   type Reply,
   type Totp,
 } from '../../integration/helpers/api.ts';
+import { createInvitation } from '../../integration/helpers/fixtures.ts';
 import { Authenticator } from '../../integration/helpers/totp.ts';
 import {
   coverageProblems,
@@ -29,7 +33,11 @@ import {
 interface Target {
   admin: HouseholdAccount;
   member: HouseholdAccount;
+  /** Somebody else in A, for the routes that act on a member. */
+  otherId: string;
+  invitationId: string;
 }
+type AdminAccount = HouseholdAccount & Totp;
 
 interface RouteCase extends RouteCaseShape {
   /** A body the route accepts; only for routes that change state. */
@@ -38,6 +46,10 @@ interface RouteCase extends RouteCaseShape {
   caller?: () => Promise<{ client: Client; body: Record<string, unknown> }>;
   /** Household routes: where the resources of A are, by the names of `ids`. */
   ids?: Record<string, (a: Target) => string>;
+  /** Makes the resource of A that the next call acts on. */
+  prepare?: () => Promise<void>;
+  /** Who in A the route serves; default: the admin. */
+  by?: 'member';
 }
 
 describe('[F2.2][B-1] authorization of every route', () => {
@@ -45,8 +57,18 @@ describe('[F2.2][B-1] authorization of every route', () => {
   let routes: RouteInfo[];
   let a: Target;
   let b: HouseholdAccount;
+  /** The admins of A and B with their phones. */
+  let admins: AdminAccount[];
 
   const householdId = (target: Target): string => target.admin.householdId;
+  const otherId = (target: Target): string => target.otherId;
+  const memberIds = { 'params.householdId': householdId, 'params.userId': otherId };
+  const newMember = async (role: 'admin' | 'member'): Promise<void> => {
+    const { id } = await getApi().member(a.admin.householdId);
+    await getApi().admin`update memberships set role = ${role} where user_id = ${id}`;
+    a.otherId = id;
+  };
+  const invitationToA = async (): Promise<string> => (await getApi().invite(a.admin)).token;
   /** An account that has just confirmed its identity again. */
   const steppedUp = async (): Promise<{ client: Client; body: Record<string, unknown> }> => {
     const account = await getApi().totpAccount();
@@ -123,6 +145,92 @@ describe('[F2.2][B-1] authorization of every route', () => {
       ids: { 'params.householdId': householdId },
       body: () => ({ name: 'Nowa nazwa' }),
     },
+    'POST /register/invitation': {
+      kind: 'public',
+      body: async () => ({
+        token: await invitationToA(),
+        username: uniqueUsername('gosc'),
+        displayName: 'Ola',
+        password: PASSWORD,
+      }),
+    },
+    'POST /invitations/accept': {
+      kind: 'account',
+      body: () => ({ token: 'A'.repeat(43) }),
+      caller: async () => ({
+        client: (await getApi().account()).client,
+        body: { token: await invitationToA() },
+      }),
+    },
+    'GET /households/:householdId/invitations': {
+      kind: 'household',
+      role: 'admin',
+      ids: { 'params.householdId': householdId },
+    },
+    'POST /households/:householdId/invitations': {
+      kind: 'household',
+      role: 'admin',
+      ids: { 'params.householdId': householdId },
+      body: () => ({}),
+    },
+    'DELETE /households/:householdId/invitations/:invitationId': {
+      kind: 'household',
+      role: 'admin',
+      ids: {
+        'params.householdId': householdId,
+        'params.invitationId': (target) => target.invitationId,
+      },
+      body: () => ({}),
+      prepare: async () => {
+        // Seeded: an admin without TOTP has no way to create one.
+        const { id } = await createInvitation(getApi().admin, a.admin.householdId);
+        // Valid on the clock of the tests, which runs ahead of the real one.
+        await getApi().admin`
+          update invitations set created_at = ${getApi().clock.now()},
+            expires_at = ${new Date(getApi().clock.now().getTime() + HOUR)} where id = ${id}`;
+        a.invitationId = id;
+      },
+    },
+    'GET /households/:householdId/members': {
+      kind: 'household',
+      role: 'member',
+      ids: { 'params.householdId': householdId },
+    },
+    'POST /households/:householdId/members/:userId/promote': {
+      kind: 'household',
+      role: 'admin',
+      stepUp: true,
+      ids: memberIds,
+      body: () => ({}),
+      prepare: () => newMember('member'),
+    },
+    'POST /households/:householdId/members/:userId/demote': {
+      kind: 'household',
+      role: 'admin',
+      stepUp: true,
+      ids: memberIds,
+      body: () => ({}),
+      prepare: () => newMember('admin'),
+    },
+    'DELETE /households/:householdId/members/:userId': {
+      kind: 'household',
+      role: 'admin',
+      stepUp: true,
+      ids: memberIds,
+      body: () => ({}),
+      prepare: () => newMember('member'),
+    },
+    'POST /households/:householdId/leave': {
+      kind: 'household',
+      role: 'member',
+      ids: { 'params.householdId': householdId },
+      body: () => ({}),
+      prepare: async () => {
+        a.member = await getApi().member(a.admin.householdId);
+      },
+      // The admin of A is the last one, so leaving is refused (A-7).
+      by: 'member',
+    },
   };
 
   beforeAll(async () => {
@@ -131,14 +239,32 @@ describe('[F2.2][B-1] authorization of every route', () => {
     routes = listRoutes(api.app);
   });
 
+  const targetOf = (admin: HouseholdAccount, member: HouseholdAccount): Target => ({
+    admin,
+    member,
+    // Until a case prepares its own.
+    otherId: member.id,
+    invitationId: randomUUID(),
+  });
   /** Returns the admin of A with the phone. */
-  const setUp = async (): Promise<HouseholdAccount & Totp> => {
+  const setUp = async (): Promise<AdminAccount> => {
     const api = getApi();
     const admin = await api.founder('Dom A');
-    a = { admin, member: await api.member(admin.householdId) };
-    b = await api.founder('Dom B');
+    a = targetOf(admin, await api.member(admin.householdId));
+    const adminOfB = await api.founder('Dom B');
+    b = adminOfB;
+    admins = [admin, adminOfB];
     return admin;
   };
+  /** The resource of the case and, for a sensitive route, a step-up of both admins. */
+  const makeReady = async (key: string): Promise<void> => {
+    await CASES[key]?.prepare?.();
+    if (CASES[key]?.stepUp !== true) return;
+    for (const admin of admins) await getApi().stepUp(admin);
+  };
+  /** Somebody in A whom the route serves. */
+  const servedInA = (testCase: RouteCase): Client =>
+    (testCase.by === 'member' ? a.member : a.admin).client;
 
   const casesOf = (kind: RouteCase['kind']): [string, RouteCase][] => {
     const found = Object.entries(CASES).filter(([, testCase]) => testCase.kind === kind);
@@ -167,12 +293,26 @@ describe('[F2.2][B-1] authorization of every route', () => {
     return client.send(method as Method, url, isWrite(key) ? { body } : {});
   };
 
+  /** The address of the route on the resources of A. */
+  const urlOf = (key: string): string => {
+    let [, url = ''] = key.split(' ');
+    for (const [name, resource] of Object.entries(CASES[key]?.ids ?? {})) {
+      url = url.replace(`:${name.replace('params.', '')}`, resource(a));
+    }
+    return url;
+  };
+
   /** Everything household A owns, as the superuser sees it. */
   const stateOfA = async (): Promise<unknown[]> => [
     ...(await getApi().admin`
     select h.name, h.created_at,
       (select jsonb_agg(to_jsonb(m) order by m.user_id) from memberships m
         where m.household_id = h.id) as members,
+      (select jsonb_agg(to_jsonb(i) order by i.id) from invitations i
+        where i.household_id = h.id) as invitations,
+      (select jsonb_agg(encode(s.token_hash, 'hex') order by s.token_hash)
+        from sessions s join memberships m using (user_id)
+        where m.household_id = h.id) as sessions,
       (select jsonb_agg(jsonb_build_array(t.user_id, t.secret, t.pending_secret) order by t.user_id)
         from totp_credentials t join memberships m using (user_id)
         where m.household_id = h.id) as totp,
@@ -201,6 +341,7 @@ describe('[F2.2][B-1] authorization of every route', () => {
   it('[F2.2][B-1] IDOR: the admin of household B gets 404 for every resource of A, and nothing changes', async () => {
     await setUp();
     for (const [key, testCase] of casesOf('household')) {
+      await makeReady(key);
       const before = await stateOfA();
       const foreign = await call(key, b.client);
       expectStatus(foreign, 404, key);
@@ -214,9 +355,9 @@ describe('[F2.2][B-1] authorization of every route', () => {
         text: missing.text,
       });
       expect(await stateOfA(), key).toEqual(before);
-      // Control: the same request works for the admin of A, so 404 came from the authorization.
-      const own = await call(key, a.admin.client);
-      expect(own.status, `${key} as the admin of A: ${own.text}`).toBeLessThan(300);
+      // Control: the same request works in A, so 404 came from the authorization.
+      const own = await call(key, servedInA(testCase));
+      expect(own.status, `${key} in A: ${own.text}`).toBeLessThan(300);
     }
   });
 
@@ -224,13 +365,20 @@ describe('[F2.2][B-1] authorization of every route', () => {
     await setUp();
     const adminRoutes = casesOf('household').filter(([, testCase]) => testCase.role === 'admin');
     expect(adminRoutes.length).toBeGreaterThan(0);
-    for (const [key] of adminRoutes) {
+    // With a step-up of their own, so that only the role is missing.
+    const member = { ...a.member, ...(await getApi().enableTotp(a.member.client)) };
+    for (const [key, testCase] of adminRoutes) {
+      await testCase.prepare?.();
+      if (testCase.stepUp === true) await getApi().stepUp(member);
       const before = await stateOfA();
-      expectStatus(await call(key, a.member.client), 403, key);
+      const refused = await call(key, member.client);
+      expectStatus(refused, 403, key);
+      expect(refused.body, key).toMatchObject({ error: 'forbidden' });
       expect(await stateOfA(), key).toEqual(before);
     }
     for (const [key, testCase] of casesOf('household')) {
       if (testCase.role !== 'member') continue;
+      await testCase.prepare?.();
       const reply = await call(key, a.member.client);
       expect(reply.status, `${key}: ${reply.text}`).toBeLessThan(300);
     }
@@ -238,7 +386,8 @@ describe('[F2.2][B-1] authorization of every route', () => {
 
   it('[F2.2][B-1] without a session every route except the public ones gives 401', async () => {
     await setUp();
-    for (const [key] of [...casesOf('account'), ...casesOf('household')]) {
+    for (const [key, testCase] of [...casesOf('account'), ...casesOf('household')]) {
+      await testCase.prepare?.();
       const before = await stateOfA();
       expectStatus(await call(key, getApi().client()), 401, key);
       expect(await stateOfA(), key).toEqual(before);
@@ -263,20 +412,22 @@ describe('[F2.2][B-1] authorization of every route', () => {
              (select count(*)::int from memberships) as memberships,
              (select count(*)::int from users) as users,
              (select count(*)::int from sessions) as sessions,
+             (select count(*)::int from invitations) as invitations,
              (select jsonb_agg(jsonb_build_array(user_id, secret, pending_secret) order by user_id)
                from totp_credentials) as totp,
              (select jsonb_agg(code_hash order by code_hash) from backup_codes) as backup_codes`),
     ];
     for (const [key, testCase] of writes) {
-      // Somebody the route would serve: the admin of A, or a founder before creating a household.
+      await makeReady(key);
+      // Somebody the route would serve: in A, or a founder before creating a household.
       const caller = await testCase.caller?.();
       const client =
         caller?.client ??
-        (testCase.kind === 'household' ? a.admin.client : (await getApi().account()).client);
+        (testCase.kind === 'household' ? servedInA(testCase) : (await getApi().account()).client);
       for (const [field, value] of Object.entries(smuggled)) {
         const body = { ...(caller?.body ?? (await testCase.body?.())), [field]: value };
-        const [method = '', pattern = ''] = key.split(' ');
-        const url = pattern.replace(':householdId', a.admin.householdId);
+        const [method = ''] = key.split(' ');
+        const url = urlOf(key);
         const before = [await stateOfA(), await totals()];
         const reply = await client.send(method as Method, url, { body });
         expectStatus(reply, 400, `${key} with ${field}`);
@@ -310,6 +461,7 @@ describe('[F2.2][B-1] authorization of every route', () => {
         .sort(),
     ).toEqual(open);
     for (const key of sessionRoutes().filter((route) => !open.includes(route))) {
+      await CASES[key]?.prepare?.();
       const before = await stateOfA();
       const reply = await callAs(key, pending);
       expectStatus(reply, 401, key);
@@ -330,7 +482,7 @@ describe('[F2.2][B-1] authorization of every route', () => {
     const api = getApi();
     const founder = await api.founderWithoutTotp('Dom A');
     const promoted = await api.member(founder.householdId);
-    a = { admin: founder, member: promoted };
+    a = targetOf(founder, promoted);
     expectStatus(await callAs('GET /households/:householdId', promoted.client), 200, 'as a member');
     // Whoever becomes an admin later is held back too, in the session they already have.
     await api.admin`update memberships set role = 'admin' where user_id = ${promoted.id}`;
@@ -340,6 +492,7 @@ describe('[F2.2][B-1] authorization of every route', () => {
     const closed = sessionRoutes().filter((key) => ![...open, 'POST /login/totp'].includes(key));
     for (const { client, username } of [founder, promoted]) {
       for (const key of closed) {
+        await CASES[key]?.prepare?.();
         const before = await stateOfA();
         const reply = await callAs(key, client);
         expectStatus(reply, 403, `${key} as ${username}`);
@@ -357,7 +510,13 @@ describe('[F2.2][B-1] authorization of every route', () => {
   it('[F2.3][A-4] every sensitive route gives 403 without a step-up and works after it', async () => {
     const sensitive = Object.entries(CASES).filter(([, testCase]) => testCase.stepUp === true);
     expect(sensitive.map(([key]) => key)).toEqual(
-      expect.arrayContaining(['POST /totp/replace', 'POST /totp/backup-codes']),
+      expect.arrayContaining([
+        'POST /totp/replace',
+        'POST /totp/backup-codes',
+        // SPEC A-4: giving the role of admin, removing a member.
+        'POST /households/:householdId/members/:userId/promote',
+        'DELETE /households/:householdId/members/:userId',
+      ]),
     );
     expect(
       routes
@@ -366,7 +525,8 @@ describe('[F2.2][B-1] authorization of every route', () => {
         .sort(),
     ).toEqual(sensitive.map(([key]) => key).sort());
     const admin = await setUp();
-    for (const [key] of sensitive) {
+    for (const [key, testCase] of sensitive) {
+      await testCase.prepare?.();
       // Fresh from a complete login: that alone is not a step-up.
       const client = await getApi().signIn(admin);
       const before = await stateOfA();

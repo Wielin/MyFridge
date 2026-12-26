@@ -23,11 +23,19 @@ const label = z
 /** Longer than any accepted password; the rules themselves are checked on the server (D23). */
 const password = z.string().min(1).max(1024);
 const founderCode = z.string().min(1).max(128);
+/** The part of an invitation link after `#`. */
+const invitationToken = z.string().min(1).max(128);
 /** A TOTP code or a backup code; which one, and whether it is right, the server decides. */
 const code = z.string().min(1).max(64);
 
 export const registerBody = z.strictObject({
   founderCode,
+  username,
+  displayName: label,
+  password,
+});
+export const registerInvitedBody = z.strictObject({
+  token: invitationToken,
   username,
   displayName: label,
   password,
@@ -49,3 +57,6 @@ export const createHouseholdBody = z.strictObject({
 });
 export const renameHouseholdBody = z.strictObject({ name: label });
 export const householdParams = z.strictObject({ householdId: z.uuid() });
+export const memberParams = z.strictObject({ householdId: z.uuid(), userId: z.uuid() });
+export const invitationParams = z.strictObject({ householdId: z.uuid(), invitationId: z.uuid() });
+export const acceptInvitationBody = z.strictObject({ token: invitationToken });

@@ -1,4 +1,4 @@
-// HTTP application factory (PLAN F0.3, F2.1-F2.3).
+// HTTP application factory (PLAN F0.3, F2.1-F2.4).
 import { eq } from 'drizzle-orm';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Database } from './db/context.ts';
@@ -9,6 +9,8 @@ import { argon2Passwords, limitConcurrency, type PasswordHasher } from './passwo
 import { recordRoutes } from './route-registry.ts';
 import { accountRoutes } from './routes/accounts.ts';
 import { householdRoutes } from './routes/households.ts';
+import { invitationRoutes } from './routes/invitations.ts';
+import { memberRoutes } from './routes/members.ts';
 import { totpRoutes } from './routes/totp.ts';
 import { PasswordCheck } from './services.ts';
 import { findSession, isSteppedUp, sessionTokenHash } from './sessions.ts';
@@ -21,7 +23,10 @@ const PARALLEL_HASHES = 4;
 
 export interface AppOptions {
   database: Database;
-  /** The only accepted Origin of state-changing requests (B-5), e.g. https://fridge.example. */
+  /**
+   * The address of the application, e.g. https://fridge.example: the only accepted Origin of
+   * state-changing requests (B-5) and the beginning of invitation links (ZN3).
+   */
   appOrigin: string;
   /** Address of the external reverse proxy as `web` sees it (ZN2, ADR 0004). */
   trustedProxy: string;
@@ -109,10 +114,13 @@ export function buildApp(options: AppOptions): FastifyInstance {
     { config: { access: { kind: 'public', reason: 'health check of the container' } } },
     () => ({ status: 'ok' }),
   );
-  const services = { database, now, passwords, passwordCheck, totp: new Totp(options.totpKey) };
+  const totp = new Totp(options.totpKey);
+  const services = { database, appOrigin, now, passwords, passwordCheck, totp };
   accountRoutes(app, services);
   totpRoutes(app, services);
   householdRoutes(app, services);
+  invitationRoutes(app, services);
+  memberRoutes(app, services);
 
   return app;
 }

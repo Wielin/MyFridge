@@ -23,6 +23,7 @@ const TABLES = [
   'founder_codes',
   'household_grants',
   'households',
+  'invitations',
   'login_attempts',
   'memberships',
   'sessions',
@@ -270,6 +271,8 @@ describe('[F1.1][B-2] database roles', () => {
       founder_codes: readWrite,
       // D-F2-3: given at registration, used up when a household is created; never changed.
       household_grants: readWrite,
+      // A-6: created, looked up, then used up or revoked (deleted); never changed or extended.
+      invitations: readWrite,
       login_attempts: readWrite,
       // A-3: using a backup code deletes it; TOTP is replaced, never switched off by the API.
       backup_codes: readWrite,

@@ -2,6 +2,7 @@
 import { changePasswordBody, loginBody, logoutBody, registerBody } from '@myfridge/schemas';
 import { and, eq, gt } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
+import { lockAccount } from '../db/context.ts';
 import {
   founderCodes,
   householdGrants,
@@ -86,6 +87,7 @@ export function accountRoutes(app: FastifyInstance, services: Services): void {
       const session = await database.withUser(userId, async (tx) => {
         // Locked until the session is stored: a password change either comes first, and this
         // login is refused, or waits and then ends this session with the others.
+        await lockAccount(tx, userId);
         const [current] = await tx
           .select({ passwordHash: userCredentials.passwordHash })
           .from(userCredentials)
@@ -179,6 +181,7 @@ export function accountRoutes(app: FastifyInstance, services: Services): void {
       const passwordHash = await passwords.hash(normalizePassword(body.newPassword));
       const at = now();
       const rotated = await database.withUser(userId, async (tx) => {
+        await lockAccount(tx, userId);
         const changed = await tx
           .update(userCredentials)
           .set({ passwordHash, updatedAt: at })

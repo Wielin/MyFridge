@@ -1,11 +1,12 @@
 // Creating a household and working in it (SPEC A-5, B-1, B-3, D20-D22; PLAN F2.2).
 import { createHouseholdBody, householdParams, renameHouseholdBody } from '@myfridge/schemas';
 import { and, eq, gt } from 'drizzle-orm';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
-import type { Member, Tx } from '../db/context.ts';
+import type { FastifyInstance } from 'fastify';
+import type { Tx } from '../db/context.ts';
 import { founderCodes, householdGrants, households, memberships } from '../db/schema.ts';
 import { ApiError, isUniqueViolation, notFound, unauthorized } from '../errors.ts';
 import { founderCodeHash } from '../founder-code.ts';
+import { householdAccess } from '../household-access.ts';
 import { audit, sessionOf, type Services } from '../services.ts';
 import { lockSession, rotateSession, sessionCookie } from '../sessions.ts';
 import { invalidFounderCode } from './accounts.ts';
@@ -13,24 +14,7 @@ import { invalidFounderCode } from './accounts.ts';
 export function householdRoutes(app: FastifyInstance, services: Services): void {
   const { database, now } = services;
 
-  /**
-   * Runs `work` as a member of the household in the path. Membership and role come from the
-   * database at every request; the role needed is the one in the registry (`config.access`).
-   */
-  const inHousehold = <T>(
-    request: FastifyRequest,
-    work: (tx: Tx, member: Member) => Promise<T>,
-  ): Promise<T> => {
-    const { access } = request.routeOptions.config;
-    if (access?.kind !== 'household') throw new Error('not marked as a household route');
-    const params = householdParams.safeParse(request.params);
-    if (!params.success) throw notFound();
-    const { userId } = sessionOf(request);
-    return database.withHousehold(params.data.householdId, userId, (tx, member) => {
-      if (access.role === 'admin' && member.role !== 'admin') throw new ApiError(403, 'forbidden');
-      return work(tx, member);
-    });
-  };
+  const inHousehold = householdAccess(database, householdParams);
 
   app.post(
     '/households',

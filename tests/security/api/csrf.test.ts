@@ -37,6 +37,9 @@ describe('[F2.1][B-5] state-changing requests need our own Origin', () => {
         'POST /password',
         'POST /households',
         'PATCH /households/:householdId',
+        'POST /register/invitation',
+        'POST /invitations/accept',
+        'DELETE /households/:householdId/members/:userId',
       ]),
     );
     const { client, householdId } = await api.founder();

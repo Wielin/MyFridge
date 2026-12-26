@@ -57,5 +57,5 @@ w stosie MyFridge dublowałby go i wprowadzał do stosu token DNS z uprawnieniem
 - Reverse proxy widzi cały ruch, w tym ciasteczka sesji: jest elementem zaufanym (model
   zagrożeń, F0.5).
 - CI nie testuje TLS na całej ścieżce; robi to `pnpm check:tls` na wdrożeniu (krok M3 w PLAN).
-- `server_name _` przyjmuje dowolny nagłówek `Host`. Zanim aplikacja zacznie budować z niego
-  linki (zaproszenia, F2), `web` ma odrzucać inne nazwy niż domena aplikacji (do zrobienia w F2).
+- `web` odpowiada tylko na nazwę z `APP_ORIGIN` (F2.4, ADR 0009), więc reverse proxy musi przekazywać
+  oryginalny nagłówek `Host`.

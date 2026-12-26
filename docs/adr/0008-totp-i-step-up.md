@@ -40,7 +40,8 @@ PLAN nie podaje liczb: czasu ważności step-up, limitu prób kodu ani długośc
    na zgubionym telefonie. **Jedna blokada na konto:** każda transakcja, która zmienia prawa sesji albo
    działa na ich podstawie (`lockSession`), oraz logowanie i zmiana hasła blokują wiersz
    `user_credentials`. Bez tego sesja, która w tej samej chwili dostawała nowy identyfikator,
-   przeżywała zmianę hasła. Po zdobyciu blokady sesja musi nadal istnieć.
+   przeżywała zmianę hasła. Po zdobyciu blokady sesja musi nadal istnieć. Od F2.4 te same miejsca biorą
+   najpierw blokadę doradczą konta, którą może wziąć także admin (ADR 0009).
 8. **Zależność:** `otpauth` (SPEC K3) z jedną zależnością przechodnią `@noble/hashes`, bez skryptów
    instalacyjnych, z podpisanym pochodzeniem.
 

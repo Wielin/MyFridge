@@ -13,7 +13,12 @@ import { createDatabase, type Database, type Tx } from '../../../apps/api/src/db
 import { migrate } from '../../../apps/api/src/db/migrate.ts';
 import { founderCodes } from '../../../apps/api/src/db/schema.ts';
 import { errorOf, useTestDatabase, type TestDatabase } from '../helpers/db.ts';
-import { createFounderCode, twoHouseholds, type HouseholdFixture } from '../helpers/fixtures.ts';
+import {
+  createFounderCode,
+  createInvitation,
+  twoHouseholds,
+  type HouseholdFixture,
+} from '../helpers/fixtures.ts';
 import { pgEnv, runEntryPoint, type ProcessResult } from '../helpers/process.ts';
 
 const runCli = (connection: string, args: string[]): Promise<ProcessResult> =>
@@ -219,6 +224,7 @@ describe('[F2.1][B-2] founder codes under RLS', () => {
       where schemaname = 'public' and tablename not in ('founder_codes', 'schema_migrations')`;
     expect(tables.length).toBeGreaterThanOrEqual(6);
     const own = await createFounderCode(db.admin);
+    await createInvitation(db.admin, a.household.id);
     for (const { name } of tables) {
       const count = sql`select count(*)::int as n from ${sql.identifier(name)}`;
       const [seeded] = await db.admin<{ n: number }[]>`

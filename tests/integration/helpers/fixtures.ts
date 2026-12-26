@@ -121,6 +121,24 @@ export async function createTotp(admin: Sql, userId: string): Promise<void> {
     insert into backup_codes (user_id, code_hash) values (${userId}, ${randomBytes(32)})`;
 }
 
+/**
+ * An invitation (A-6), valid for an hour unless `expiresAt` says otherwise; only its hash exists.
+ * Using or revoking one deletes the row, like a founder code.
+ */
+export async function createInvitation(
+  admin: Sql,
+  householdId: string,
+  expiresAt: Date = new Date(Date.now() + 60 * 60 * 1000),
+): Promise<{ id: string; tokenHash: Buffer }> {
+  const tokenHash = randomBytes(32);
+  const createdAt = new Date(expiresAt.getTime() - 24 * 60 * 60 * 1000);
+  const [row] = await admin<{ id: string }[]>`
+    insert into invitations (household_id, token_hash, created_at, expires_at)
+    values (${householdId}, ${tokenHash}, ${createdAt}, ${expiresAt}) returning id`;
+  if (row === undefined) throw new Error('createInvitation: no row');
+  return { id: row.id, tokenHash };
+}
+
 export interface HouseholdFixture {
   household: HouseholdRow;
   admin: UserRow;

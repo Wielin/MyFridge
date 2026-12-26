@@ -2,7 +2,7 @@
 // only its SHA-256. `expires_at` is always the nearer of the two limits.
 import { createHash, randomBytes } from 'node:crypto';
 import { and, eq, lte, ne } from 'drizzle-orm';
-import type { Database, Tx } from './db/context.ts';
+import { lockAccount, type Database, type Tx } from './db/context.ts';
 import { sessions, userCredentials } from './db/schema.ts';
 import { unauthorized } from './errors.ts';
 
@@ -91,11 +91,12 @@ export async function insertSession(
 
 /**
  * First in every transaction that acts on the rights of a session it was given: changes of one
- * account wait for each other, and a session that ended in the meantime is refused. A login and a
- * password change take the same lock, so a password change also ends a session that another
- * request is just storing.
+ * account wait for each other, and a session that ended in the meantime is refused. A login, a
+ * password change and an admin who ends the sessions of a member take the same lock, so the last
+ * two also end a session that another request is just storing.
  */
 export async function lockSession(tx: Tx, session: Session): Promise<void> {
+  await lockAccount(tx, session.userId);
   await tx
     .select({ userId: userCredentials.userId })
     .from(userCredentials)

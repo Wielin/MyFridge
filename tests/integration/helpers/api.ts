@@ -1,4 +1,4 @@
-// The API under test (PLAN F2.1-F2.3): the real application on a real PostgreSQL, with a clock
+// The API under test (PLAN F2.1-F2.4): the real application on a real PostgreSQL, with a clock
 // the test controls, called the way `web` calls it.
 //
 // Contract of the routes (web serves them under /api). Errors are JSON `{ error: <code> }`.
@@ -32,6 +32,29 @@
 //           Opens the sensitive actions (A-4) for 5 minutes, in this session only.
 //   POST  /totp/replace {}              200 {secret, uri}    sensitive
 //   POST  /totp/backup-codes {}         200 {backupCodes}    sensitive
+//   POST  /households/:householdId/invitations {}    201 {id, url, expiresAt}    admin
+//           url is `<APP_ORIGIN>/<page>#<token>`: what follows # never reaches a server. This
+//           answer is the only place where the token appears. Valid for 24 hours, once.
+//   GET   /households/:householdId/invitations       200 {invitations: [{id, expiresAt}]}
+//           admin; only those that can still be used.
+//   DELETE /households/:householdId/invitations/:invitationId {}   204 | 404     admin
+//   POST  /register/invitation {token, username, displayName, password}
+//           201 | 400 | 403 invalid_invitation | 409 username_taken
+//           A new account that is a member of the household; no right to create one.
+//   POST  /invitations/accept {token}   200 {id, name, role} + a new cookie
+//           403 invalid_invitation | 409 already_in_household
+//           An unknown, used, revoked and expired token give the same answer. A refusal with a
+//           valid token leaves the invitation unused.
+//   GET   /households/:householdId/members
+//           200 {members: [{id, username, displayName, role}]}, for every member
+//   POST  /households/:householdId/members/:userId/promote {}   204 | 404    admin, sensitive
+//   POST  /households/:householdId/members/:userId/demote {}    204 | 404 | 409 last_admin
+//           admin, sensitive. No route takes a role from the body (B-3). A change of role ends
+//           all sessions of that person (A-1).
+//   DELETE /households/:householdId/members/:userId {}          204 | 404 | 409 last_admin
+//           admin, sensitive. Ends all sessions of that person (A-8).
+//   POST  /households/:householdId/leave {}                     204 + a new cookie
+//           409 last_admin
 //   A sensitive route without a step-up: 403 step_up_required.
 //   An admin without TOTP: 403 totp_setup_required everywhere except GET /session, /logout,
 //   /totp/setup and /totp/confirm.
@@ -112,6 +135,8 @@ export interface Call {
   origin?: string | null;
   /** X-Forwarded-For as web sends it; default: this client behind the reverse proxy. */
   forwardedFor?: string;
+  /** More headers, e.g. a forged Host. */
+  headers?: Record<string, string>;
 }
 
 export type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -130,6 +155,7 @@ export class Client {
     const headers: Record<string, string> = {
       'x-forwarded-for': call.forwardedFor ?? `${this.ip}, ${PROXY}`,
       'x-forwarded-proto': 'https',
+      ...call.headers,
     };
     // Browsers send no Origin with a same-origin GET.
     if (origin !== null && (method !== 'GET' || call.origin !== undefined)) headers.origin = origin;
@@ -207,6 +233,14 @@ export interface Totp {
 }
 
 export type TotpAccount = Account & Totp;
+
+export interface Invitation {
+  id: string;
+  url: string;
+  expiresAt: string;
+  /** The part of the link after `#`. */
+  token: string;
+}
 
 /** Fails with the body, so a red test says what the API answered. */
 export function expectStatus(reply: Reply, status: number, what: string): void {
@@ -382,13 +416,45 @@ export class ApiHarness {
     return { ...account, householdId: (reply.body as { id: string }).id };
   }
 
-  /** A plain member; joining by invitation comes in F2.4, so the membership is seeded. */
+  /** A plain member. Seeded, so that only the tests of invitations depend on them. */
   async member(householdId: string): Promise<HouseholdAccount> {
     const account = await this.account();
     await this.admin`
       insert into memberships (household_id, user_id, role)
       values (${householdId}, ${account.id}, 'member')`;
     return { ...account, householdId };
+  }
+
+  /** An invitation created by an admin through the API. */
+  async invite({ client, householdId }: HouseholdAccount): Promise<Invitation> {
+    const reply = await client.send('POST', `/households/${householdId}/invitations`, { body: {} });
+    expectStatus(reply, 201, 'create an invitation');
+    const invitation = reply.body as Omit<Invitation, 'token'>;
+    return { ...invitation, token: new URL(invitation.url).hash.slice(1) };
+  }
+
+  /** What a person without an account sends after opening the link. */
+  async registerInvited(
+    token: string,
+    overrides: Record<string, unknown> = {},
+  ): Promise<{ username: string; client: Client; reply: Reply }> {
+    const client = this.client();
+    const body = {
+      token,
+      username: uniqueUsername('gosc'),
+      displayName: 'Ola',
+      password: PASSWORD,
+      ...overrides,
+    };
+    const reply = await client.send('POST', '/register/invitation', { body });
+    return { username: body.username, client, reply };
+  }
+
+  /** The household and role of an account, as the superuser sees them. */
+  async membershipsOf(userId: string): Promise<{ householdId: string; role: string }[]> {
+    const rows = await this.admin<{ householdId: string; role: string }[]>`
+      select household_id as "householdId", role from memberships where user_id = ${userId}`;
+    return [...rows];
   }
 
   async countUsers(username: string): Promise<number> {

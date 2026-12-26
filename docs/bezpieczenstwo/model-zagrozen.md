@@ -70,7 +70,8 @@ według WSTG i przegląd kodu auth według ASVS V6/V7 (F2.1–F2.3, F10.1).
 Aplikacja nie zna adresów e-mail ani innych danych kontaktowych, więc kto ma link lub kod QR
 zaproszenia, ten dołącza do gospodarstwa i sam ustala login. **Wpływ:** wejście obcej osoby do gospodarstwa. **Zabezpieczenia:** TTL 24 h, jednorazowość,
 odwołanie, przekazanie osobiście lub kodem QR; admin widzi nowych członków i może ich usunąć (A-6,
-A-8, F2.4). Ograniczenie opisane w dokumentacji.
+A-8, F2.4). Gdy admin traci rolę lub odchodzi, znikają wszystkie otwarte zaproszenia, więc nie wróci
+linkiem utworzonym wcześniej (ADR 0009). Ograniczenie opisane w dokumentacji.
 
 ### K5: Jedyny admin traci hasło i TOTP
 
@@ -174,7 +175,8 @@ endpoincie (B-1) i druga warstwa w bazie, RLS (B-2); test dwóch gospodarstw na 
 
 Link lub kod QR trafia do niepowołanej osoby albo token da się zgadnąć. **Wpływ:** wejście do
 gospodarstwa. **Zabezpieczenia:** losowy token, w bazie tylko hash, TTL 24 h, jednorazowość,
-odwołanie (A-6, F2.4). Związane z K4.
+odwołanie (A-6, F2.4). Token stoi w linku po `#`, więc nie trafia do logów serwerów, a członkostwo bez
+ważnego zaproszenia odrzuca sama baza (ADR 0009). Związane z K4.
 
 ### ZM3: Przejęcie konta
 
@@ -276,10 +278,10 @@ obejścia, tylko daje jeden wspólny limit. Limit per konto (A-2) działa niezal
 
 ### ZN3: Dowolny nagłówek Host w linkach
 
-`web` przyjmuje każdy `Host` (`server_name _`). Jeśli aplikacja zbuduje z niego link zaproszenia
-lub resetu, atakujący może podsunąć link do obcej domeny. **Wpływ:** przejęcie tokenu zaproszenia.
+Gdyby aplikacja budowała link zaproszenia z nagłówka `Host`, atakujący mógłby podsunąć link do
+obcej domeny. **Wpływ:** przejęcie tokenu zaproszenia.
 **Zabezpieczenia:** linki budowane z konfiguracji, nie z `Host`; `web` odrzuca inne nazwy niż
-domena aplikacji (F2.4, ADR 0004).
+domena aplikacji kodem 421, a bez poprawnej nazwy nie startuje (F2.4, ADR 0009).
 
 ### ZN4: Kopie zapasowe
 
@@ -305,8 +307,9 @@ kończy też sesję, która w tej samej chwili dostaje nowy identyfikator (ADR 0
 Różne odpowiedzi lub czasy odpowiedzi dla istniejącego i nieistniejącego konta, tokenu zaproszenia
 albo kodu resetu. **Wpływ:** atakujący poznaje loginy domowników i ważne tokeny, co ułatwia ZM2 i
 ZM3. **Zabezpieczenia:** jednolity komunikat i kod odpowiedzi przy logowaniu (A-2), weryfikacja hasła
-wykonywana także dla nieistniejącego konta, jednolita odpowiedź dla błędnego i wygasłego tokenu
-(A-6), limity prób (F2.1, F2.4).
+wykonywana także dla nieistniejącego konta, jednolita odpowiedź dla nieznanego, zużytego,
+odwołanego i wygasłego tokenu (A-6), limity prób (F2.1, F2.4). **Ryzyko resztkowe:** posiadacz
+ważnego zaproszenia może przy rejestracji sprawdzić, czy login jest zajęty (ADR 0009).
 
 ### ZN7: Cache i kolejka offline w przeglądarce
 

@@ -100,6 +100,17 @@ export const founderCodes = pgTable('founder_codes', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 });
 
+/** Links for new members (A-6); only the hash of the token. Using or revoking one deletes it. */
+export const invitations = pgTable('invitations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  householdId: uuid('household_id')
+    .notNull()
+    .references(() => households.id, { onDelete: 'cascade' }),
+  tokenHash: bytea('token_hash').notNull().unique(),
+  createdAt: createdAt(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+});
+
 /** The right to create one household, from registering with a founder code (D-F2-3). */
 export const householdGrants = pgTable('household_grants', {
   userId: uuid('user_id')

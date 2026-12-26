@@ -10,6 +10,7 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -175,6 +176,61 @@ describe('web as the single entry point (ADR 0004)', () => {
     expect(res.status).toBe(413);
     // [F0.4][B-6] `always`: HSTS also on error responses.
     expect(res.headers.get('strict-transport-security')).toMatch(/max-age=\d+/);
+  });
+
+  /** The status of the answer to a GET with this Host, or 'closed' when there was none. */
+  const statusWithHost = (host: string, path: string): Promise<number | 'closed'> =>
+    new Promise((resolve, reject) => {
+      const outgoing = request(`${baseUrl}${path}`, { headers: { host } }, (reply) => {
+        reply.resume();
+        resolve(reply.statusCode ?? 0);
+      });
+      outgoing.on('error', (error: NodeJS.ErrnoException) => {
+        // The server hung up; anything else, e.g. a refused connection, proves nothing.
+        if (error.code === 'ECONNRESET') resolve('closed');
+        else reject(error);
+      });
+      outgoing.end();
+    });
+
+  it('[F2.4][ZN3] refuses every Host except the domain of the application, for pages and the API', async () => {
+    const own = new URL(appOrigin).host;
+    for (const path of ['/', '/api/health']) {
+      // Control: the domain from APP_ORIGIN works, so a refusal comes from the name.
+      expect(await statusWithHost(own, path), `${own}${path}`).toBe(200);
+      for (const host of [
+        'evil.example',
+        `${own}.evil.example`,
+        `evil-${own}`,
+        `evil.${own}`,
+        // Built on the names of the health check.
+        'localhost.evil.example',
+        '127.0.0.1.evil.example',
+        '192.0.2.99',
+      ]) {
+        const status = await statusWithHost(host, path);
+        if (status === 'closed') continue;
+        expect(status, `${host}${path}`).toBeGreaterThanOrEqual(400);
+        expect(status, `${host}${path}`).toBeLessThan(500);
+      }
+    }
+  });
+
+  it('[F2.4][ZN3] web does not start without a usable name in APP_ORIGIN', () => {
+    const start = (origin: string): ComposeResult =>
+      compose(
+        ['run', '--rm', '--no-deps', '-T', '-e', `APP_ORIGIN=${origin}`, 'web', 'nginx', '-t'],
+        true,
+      );
+    // Control: a good one, also with a port, passes the check of the configuration.
+    for (const origin of [appOrigin, `${appOrigin}:8443`, 'http://localhost:8080']) {
+      expect(start(origin).status, origin).toBe(0);
+    }
+    for (const origin of ['', 'https://', 'https://a.example" 1; default "1', 'https://*']) {
+      const { status, out } = start(origin);
+      expect(status, origin).not.toBe(0);
+      expect(out, origin).toMatch(/APP_ORIGIN/);
+    }
   });
 
   it('[F0.4][B-6] publishes only web, on loopback when WEB_BIND is empty; api and db have none', () => {
