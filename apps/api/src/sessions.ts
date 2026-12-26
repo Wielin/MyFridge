@@ -3,11 +3,16 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { and, eq, lte, ne } from 'drizzle-orm';
 import type { Database, Tx } from './db/context.ts';
-import { sessions } from './db/schema.ts';
+import { sessions, userCredentials } from './db/schema.ts';
+import { unauthorized } from './errors.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
 const IDLE = 7 * DAY;
 const TOTAL = 30 * DAY;
+/** Time to give the code after the password (A-3): enough to find the phone. */
+const PENDING = 10 * 60 * 1000;
+/** How long a step-up opens the sensitive actions (A-4); using it does not extend it. */
+const STEP_UP = 5 * 60 * 1000;
 /** How stale `last_seen_at` may get: not every request needs a write. */
 const TOUCH_AFTER = 60 * 1000;
 
@@ -15,7 +20,14 @@ const TOUCH_AFTER = 60 * 1000;
 const COOKIE = '__Host-session';
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
-export interface Session {
+/** What a session may do besides the ordinary. */
+interface Standing {
+  /** Waits for the TOTP code: good for nothing but giving it or signing out. */
+  totpPending: boolean;
+  steppedUpAt: Date | null;
+}
+
+export interface Session extends Standing {
   tokenHash: Buffer;
   userId: string;
   createdAt: Date;
@@ -30,6 +42,9 @@ export interface NewSession extends Session {
 const hashOf = (token: string): Buffer => createHash('sha256').update(token).digest();
 const expiry = (createdAt: Date, now: Date): Date =>
   new Date(Math.min(createdAt.getTime() + TOTAL, now.getTime() + IDLE));
+
+export const isSteppedUp = ({ steppedUpAt }: Session, now: Date): boolean =>
+  steppedUpAt !== null && now.getTime() - steppedUpAt.getTime() < STEP_UP;
 
 /** The hash of the token in a Cookie header; undefined when there is none that could be ours. */
 export function sessionTokenHash(cookieHeader: string | undefined): Buffer | undefined {
@@ -49,6 +64,8 @@ export function sessionCookie(session: NewSession, now: Date): string {
 
 export const clearedSessionCookie = `${COOKIE}=; ${ATTRIBUTES}; Max-Age=0`;
 
+type NewSessionOptions = Partial<Standing & { createdAt: Date }>;
+
 /**
  * Starts a session in a context of its user. `createdAt` is the time of the login: a session
  * that only gets a new identifier keeps its 30 days.
@@ -57,27 +74,51 @@ export async function insertSession(
   tx: Tx,
   userId: string,
   now: Date,
-  createdAt: Date = now,
+  { createdAt = now, totpPending = false, steppedUpAt = null }: NewSessionOptions = {},
 ): Promise<NewSession> {
   const token = randomBytes(32).toString('base64url');
   const session = {
     tokenHash: hashOf(token),
     userId,
     createdAt,
-    expiresAt: expiry(createdAt, now),
+    expiresAt: totpPending ? new Date(now.getTime() + PENDING) : expiry(createdAt, now),
+    totpPending,
+    steppedUpAt,
   };
   await tx.insert(sessions).values({ ...session, lastSeenAt: now });
   return { ...session, token };
 }
 
 /**
+ * First in every transaction that acts on the rights of a session it was given: changes of one
+ * account wait for each other, and a session that ended in the meantime is refused. A login and a
+ * password change take the same lock, so a password change also ends a session that another
+ * request is just storing.
+ */
+export async function lockSession(tx: Tx, session: Session): Promise<void> {
+  await tx
+    .select({ userId: userCredentials.userId })
+    .from(userCredentials)
+    .where(eq(userCredentials.userId, session.userId))
+    .for('update');
+  // A statement of its own: it sees what was committed while this one waited.
+  const [row] = await tx
+    .select({ userId: sessions.userId })
+    .from(sessions)
+    .where(eq(sessions.tokenHash, session.tokenHash));
+  if (row === undefined) throw unauthorized();
+}
+
+/**
  * Replaces the identifier of a session, in a context of its user (A-1: after a change of
- * rights). Undefined: the session is gone, e.g. a parallel request has just replaced it.
+ * rights). The new one waits for no code, and only `steppedUpAt` gives it a step-up. Undefined:
+ * the session is gone, e.g. a parallel request has just replaced it.
  */
 export async function rotateSession(
   tx: Tx,
   session: Session,
   now: Date,
+  { steppedUpAt = null }: { steppedUpAt?: Date | null } = {},
 ): Promise<NewSession | undefined> {
   const gone = await tx
     .delete(sessions)
@@ -85,7 +126,7 @@ export async function rotateSession(
     .returning({ createdAt: sessions.createdAt });
   const [old] = gone;
   if (old === undefined) return undefined;
-  return insertSession(tx, session.userId, now, old.createdAt);
+  return insertSession(tx, session.userId, now, { createdAt: old.createdAt, steppedUpAt });
 }
 
 /** The valid session of a token hash; being used moves its limit of inactivity. */
@@ -102,12 +143,14 @@ export function findSession(
       await tx.delete(sessions).where(own);
       return undefined;
     }
+    const { userId, createdAt, totpPending, steppedUpAt } = row;
     let { expiresAt } = row;
-    if (now.getTime() - row.lastSeenAt.getTime() >= TOUCH_AFTER) {
-      expiresAt = expiry(row.createdAt, now);
+    // The time to give the code is fixed; trying does not extend it.
+    if (!totpPending && now.getTime() - row.lastSeenAt.getTime() >= TOUCH_AFTER) {
+      expiresAt = expiry(createdAt, now);
       await tx.update(sessions).set({ lastSeenAt: now, expiresAt }).where(own);
     }
-    return { tokenHash, userId: row.userId, createdAt: row.createdAt, expiresAt };
+    return { tokenHash, userId, createdAt, expiresAt, totpPending, steppedUpAt };
   });
 }
 

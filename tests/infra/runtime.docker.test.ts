@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Authenticator } from '../integration/helpers/totp.ts';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const project = 'myfridge-verify';
@@ -27,6 +28,8 @@ const envFile = join(workDir, 'verify.env');
 const dbPassword = randomBytes(24).toString('base64url');
 const ownerPassword = randomBytes(24).toString('base64url');
 const appPassword = randomBytes(24).toString('base64url');
+/** Encrypts TOTP secrets (PLAN F2.3); only the API may hold it. */
+const totpKey = randomBytes(32).toString('base64');
 const baseUrl = `http://127.0.0.1:${String(webPort)}`;
 
 // The shell environment wins over --env-file in Compose: drop stray values.
@@ -38,6 +41,7 @@ const fromEnvFile = new Set([
   'WEB_PORT',
   'APP_ORIGIN',
   'TRUSTED_PROXY',
+  'TOTP_ENCRYPTION_KEY',
 ]);
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !fromEnvFile.has(name)),
@@ -125,6 +129,7 @@ function writeEnvFile(trustedProxy: string): void {
       `MYFRIDGE_APP_PASSWORD=${appPassword}`,
       `APP_ORIGIN=${appOrigin}`,
       `TRUSTED_PROXY=${trustedProxy}`,
+      `TOTP_ENCRYPTION_KEY=${totpKey}`,
       // Empty on purpose: the default must be loopback, never all interfaces.
       'WEB_BIND=',
       `WEB_PORT=${String(webPort)}`,
@@ -286,15 +291,20 @@ describe('[F2.1] database of the stack: roles, migrations, connection (B-2, ADR 
     await expect.poll(connectedRoles, { timeout: 10_000 }).toEqual(['myfridge_app']);
   });
 
-  it('[F2.1][B-9] the API holds only its own database password, web none', () => {
+  it('[F2.1][B-9] the API holds only its own database password and the TOTP key, web none', () => {
     const holds = (name: string): string[] => {
       const lines = (inspect(name).Config.Env ?? []).join('\n');
-      return Object.entries({ superuser: dbPassword, owner: ownerPassword, app: appPassword })
-        .filter(([, password]) => lines.includes(password))
-        .map(([role]) => role);
+      return Object.entries({
+        superuser: dbPassword,
+        owner: ownerPassword,
+        app: appPassword,
+        'TOTP key': totpKey,
+      })
+        .filter(([, secret]) => lines.includes(secret))
+        .map(([secretName]) => secretName);
     };
     expect({ api: holds('api'), web: holds('web'), db: holds('db') }).toEqual({
-      api: ['app'],
+      api: ['app', 'TOTP key'],
       web: [],
       db: ['superuser'],
     });
@@ -451,6 +461,29 @@ describe('[F2.1] accounts through web, with the reverse proxy on the same machin
 
     const [stored] = query<{ hash: string }>('select password_hash as hash from user_credentials');
     expect(stored?.hash).toMatch(/^\$argon2id\$/);
+  });
+
+  it('[F2.3][A-3] the image has what TOTP needs: setup, confirmation and a login with a code', async () => {
+    const { stdout } = compose(['run', '--rm', '-T', 'api', 'dist/cli.js', 'founder-code']);
+    const client = '203.0.113.2';
+    const account = { username: 'z-telefonem', password };
+    const registration = { ...account, founderCode: stdout.trim(), displayName: 'Ola' };
+    expect((await post('/register', registration, client)).status).toBe(201);
+    const cookieOf = (reply: Response): string =>
+      reply.headers.getSetCookie()[0]?.split(';')[0] ?? '';
+    const session = cookieOf(await post('/login', account, client));
+
+    const setup = await post('/totp/setup', { password }, client, session);
+    expect(setup.status, 'setup').toBe(200);
+    const { secret } = (await setup.json()) as { secret: string };
+    // Real time here: the code of the next step is accepted too, and it is not the used one.
+    const phone = new Authenticator(secret, { now: () => new Date(), advance: () => undefined });
+    const confirm = await post('/totp/confirm', { code: phone.code() }, client, session);
+    expect(confirm.status, 'confirmation').toBe(200);
+
+    const waiting = cookieOf(await post('/login', account, client));
+    const login = await post('/login/totp', { code: phone.code(1) }, client, waiting);
+    expect(login.status, 'login with a code').toBe(200);
   });
 
   it('[F2.1][A-2] the limit counts the real client: a forged entry does not help, a neighbour is not blocked', async () => {

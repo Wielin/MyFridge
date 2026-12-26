@@ -11,6 +11,7 @@ const API_ENV = {
   PORT: '0',
   APP_ORIGIN: 'https://fridge.example',
   TRUSTED_PROXY: '192.0.2.10',
+  TOTP_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
 };
 
 const password = (): string => randomBytes(18).toString('base64url');
@@ -150,5 +151,14 @@ describe('[F2.1] the application connects only as myfridge_app (B-2, B-9)', () =
       expect(result.status, name).toBeGreaterThan(0);
       expect(`${result.stdout}${result.stderr}`, name).toContain(`${name} is not set`);
     }
+  });
+
+  it('[F2.3][B-9] nor without the key that encrypts TOTP secrets', async () => {
+    // Starting anyway would mean secrets in the clear or a key nobody can restore.
+    const env = { ...pgEnv(db.urls.app), ...API_ENV, TOTP_ENCRYPTION_KEY: '' };
+    const result = await runEntryPoint('index.ts', env);
+    // Exit code, not -1: that would be an API that started and was killed by the timeout.
+    expect(result.status).toBeGreaterThan(0);
+    expect(`${result.stdout}${result.stderr}`).toContain('TOTP_ENCRYPTION_KEY is not set');
   });
 });

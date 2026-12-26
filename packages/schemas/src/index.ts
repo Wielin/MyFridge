@@ -23,6 +23,8 @@ const label = z
 /** Longer than any accepted password; the rules themselves are checked on the server (D23). */
 const password = z.string().min(1).max(1024);
 const founderCode = z.string().min(1).max(128);
+/** A TOTP code or a backup code; which one, and whether it is right, the server decides. */
+const code = z.string().min(1).max(64);
 
 export const registerBody = z.strictObject({
   founderCode,
@@ -32,6 +34,11 @@ export const registerBody = z.strictObject({
 });
 export const loginBody = z.strictObject({ username, password });
 export const logoutBody = z.strictObject({});
+/** Actions that take nothing from the client. */
+export const emptyBody = z.strictObject({});
+export const codeBody = z.strictObject({ code });
+export const totpSetupBody = z.strictObject({ password });
+export const stepUpBody = z.strictObject({ password, code });
 export const changePasswordBody = z.strictObject({
   currentPassword: password,
   newPassword: password,

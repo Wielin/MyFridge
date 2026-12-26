@@ -180,8 +180,10 @@ odwołanie (A-6, F2.4). Związane z K4.
 
 Zgadywanie hasła, kradzież sesji, CSRF. **Wpływ:** dostęp do danych gospodarstwa w imieniu ofiary.
 **Zabezpieczenia:** Argon2id, limity prób per konto i per IP (A-1, A-2), sesja w ciasteczku
-`HttpOnly`/`Secure`/`SameSite=Strict`, sprawdzanie `Origin` (B-5), TOTP dla admina (A-3). Związane
-z K3.
+`HttpOnly`/`Secure`/`SameSite=Strict`, sprawdzanie `Origin` (B-5), TOTP dla admina (A-3). Samą
+skradzioną sesją nie da się włączyć TOTP ani zmienić telefonu: pierwsze wymaga hasła, drugie hasła i
+kodu. **Ryzyko szczątkowe:** kto zna hasło, może włączyć TOTP na koncie, które go nie ma, a ze skradzioną
+sesją także zmienić hasło bez kodu (ADR 0008). Związane z K3.
 
 ### ZM4: Eskalacja Użytkownik → Admin (mass assignment)
 
@@ -294,7 +296,9 @@ limitu czasu, sesje działające po usunięciu domownika lub resecie hasła, zga
 (A-9, TTL 15 min) albo kodu zapasowego TOTP (A-3). **Wpływ:** przejęcie konta mimo hasła i TOTP.
 **Zabezpieczenia:** nowy identyfikator sesji po logowaniu i zmianie uprawnień, bezwzględny i
 bezczynnościowy TTL, unieważnienie wszystkich sesji przy usunięciu członka, resecie i zmianie hasła
-(A-1, A-8, A-9), kody jednorazowe losowe, w bazie jako hash, z limitem prób (F2.1, F2.3, F2.5).
+(A-1, A-8, A-9), kody jednorazowe losowe, w bazie jako hash, z limitem prób (F2.1, F2.3, F2.5). Sesja
+po samym haśle czeka na kod najwyżej 10 minut, a użyty kod TOTP nie działa drugi raz. Zmiana hasła
+kończy też sesję, która w tej samej chwili dostaje nowy identyfikator (ADR 0008).
 
 ### ZN6: Enumeracja kont i zaproszeń
 
@@ -331,18 +335,19 @@ działa w znaczniku meta) oraz `X-Frame-Options: DENY` dla starszych przeglądar
 
 ### ZN10: Kod założyciela i klucz szyfrujący TOTP
 
-Dwa sekrety serwera, niezwiązane z żadnym kontem: kod istnieje od F2.1, klucz dojdzie w F2.3. **Przejęcie** (D20):
+Dwa sekrety serwera, niezwiązane z żadnym kontem: kod istnieje od F2.1, klucz od F2.3. **Przejęcie** (D20):
 kod założyciela odczyta ktoś obcy, np. z historii terminala albo z wiadomości, w której właściciel
-serwera go przekazał. **Utrata lub wyciek klucza szyfrującego TOTP** (A-3): klucz będzie
-leżał w `.env`, więc może zniknąć razem z serwerem albo wyciec z jego kopią. **Wpływ:** z cudzym kodem obca osoba
+serwera go przekazał. **Utrata lub wyciek klucza szyfrującego TOTP** (A-3): klucz
+leży w `.env`, więc może zniknąć razem z serwerem albo wyciec z jego kopią. **Wpływ:** z cudzym kodem obca osoba
 zakłada konto i własne gospodarstwo, a założyciel zostaje bez kodu; danych innych gospodarstw nie
-widzi (B-2). Po utracie klucza nikt z TOTP się nie zaloguje. Wyciek klucza razem z bazą ujawnia
+widzi (B-2). Po utracie klucza kody z telefonu przestają działać, zostają kody zapasowe. Wyciek klucza razem z bazą ujawnia
 sekrety TOTP, więc drugi składnik przestaje chronić. **Zabezpieczenia:** kod ma 256 bitów losowości,
 w bazie jest tylko jego hash SHA-256, logi go nie zawierają, a baza odrzuca ważność dłuższą niż
 24 h. Kodów nie da się wypisać, a konteksty gospodarstwa, konta, logowania i sesji nie mają do nich
 dostępu (RLS). Rejestracja sprawdza wygaśnięcie i kasuje kod w tej samej transakcji, w której powstaje
 konto, więc z dwóch równoległych użyć udaje się jedno. **Ryzyko szczątkowe:** to,
 że kody tworzy wyłącznie CLI, jest regułą kodu, nie bazy, bo CLI i API łączą się tą samą rolą;
-przejęty proces API mógłby utworzyć kod (ADR 0006). **Planowane dla klucza TOTP (F2.3, F2.5):** klucz
-tylko w zmiennej usługi `api` (B-9), osobno od kopii bazy (D-3), a po jego utracie dostęp przywraca
-awaryjne CLI (A-10).
+przejęty proces API mógłby utworzyć kod (ADR 0006). **Klucz TOTP (F2.3, ADR 0008):**
+sekrety są szyfrowane AES-256-GCM i związane z kontem, a klucz jest tylko w zmiennej usługi `api` (B-9).
+Trzeba go przechowywać osobno od kopii bazy (D-3). Po jego utracie dostęp dają kody zapasowe, a bez
+nich awaryjne CLI (A-10, F2.5).

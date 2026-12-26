@@ -47,6 +47,19 @@ describe('[F2.2][B-1] route coverage guard', () => {
     expect(coverageProblems([silent, item], cases)).toEqual(['POST /login: no reason for public']);
   });
 
+  it('[F2.3][A-4] reports a route whose step-up or access before the code differs from its case', () => {
+    for (const flag of ['stepUp', 'pendingTotp'] as const) {
+      const access = { kind: 'public' as const, reason: 'as in the route above', [flag]: true };
+      const flagged: RouteInfo = { ...login, access };
+      const expected = { ...cases, 'POST /login': { kind: 'public', [flag]: true } as const };
+      const problem = [`POST /login: the case and the registry differ in ${flag}`];
+      expect(coverageProblems([flagged, item], expected), flag).toEqual([]);
+      // Marked in the registry only: nobody tests it. In the case only: nothing enforces it.
+      expect(coverageProblems([flagged, item], cases), flag).toEqual(problem);
+      expect(coverageProblems([login, item], expected), flag).toEqual(problem);
+    }
+  });
+
   it('[F2.2][B-1] reports a kind, a role or identifiers that differ', () => {
     const problems = (access: RouteInfo['access']): string[] =>
       coverageProblems([login, { ...item, access }], cases);

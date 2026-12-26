@@ -6,6 +6,8 @@ export interface Config {
   port: number;
   appOrigin: string;
   trustedProxy: string;
+  /** AES-256 key of the TOTP secrets (A-3, B-9). */
+  totpKey: Buffer;
 }
 
 export function readConfig(env: NodeJS.ProcessEnv): Config {
@@ -20,5 +22,12 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
   }
   const trustedProxy = required('TRUSTED_PROXY');
   if (isIP(trustedProxy) === 0) throw new Error('TRUSTED_PROXY must be an IP address');
-  return { port: Number(env.PORT ?? 3000), appOrigin, trustedProxy };
+  // Encoded again and compared: the decoder skips what it does not know, so a damaged key would
+  // silently become another one.
+  const encodedKey = required('TOTP_ENCRYPTION_KEY');
+  const totpKey = Buffer.from(encodedKey, 'base64');
+  if (totpKey.length !== 32 || totpKey.toString('base64') !== encodedKey) {
+    throw new Error('TOTP_ENCRYPTION_KEY must be 32 bytes in base64 (openssl rand -base64 32)');
+  }
+  return { port: Number(env.PORT ?? 3000), appOrigin, trustedProxy, totpKey };
 }

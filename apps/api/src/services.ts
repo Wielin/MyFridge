@@ -8,6 +8,7 @@ import { tooMany, unauthorized } from './errors.ts';
 import { AddressAttempts, countAttempt, type Attempt } from './limits.ts';
 import { normalizePassword, type PasswordHasher } from './password.ts';
 import type { Session } from './sessions.ts';
+import type { Totp } from './totp.ts';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -28,6 +29,13 @@ export type AuditEvent =
   | 'auth.login_failed'
   | 'auth.logged_out'
   | 'auth.password_changed'
+  | 'auth.totp_enabled'
+  | 'auth.totp_replaced'
+  | 'auth.totp_failed'
+  | 'auth.backup_codes_renewed'
+  | 'auth.backup_code_used'
+  | 'auth.stepped_up'
+  | 'auth.step_up_failed'
   | 'household.created'
   | 'household.renamed';
 
@@ -51,6 +59,7 @@ export interface Services {
   now: () => Date;
   passwords: PasswordHasher;
   passwordCheck: PasswordCheck;
+  totp: Totp;
 }
 
 /**

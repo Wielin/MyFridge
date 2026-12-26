@@ -1,14 +1,18 @@
-// HTTP application factory (PLAN F0.3, F2.1, F2.2).
+// HTTP application factory (PLAN F0.3, F2.1-F2.3).
+import { eq } from 'drizzle-orm';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Database } from './db/context.ts';
+import { memberships } from './db/schema.ts';
 import { ApiError, installErrorHandlers, tooMany, unauthorized } from './errors.ts';
 import { RequestLimit } from './limits.ts';
 import { argon2Passwords, limitConcurrency, type PasswordHasher } from './password.ts';
 import { recordRoutes } from './route-registry.ts';
 import { accountRoutes } from './routes/accounts.ts';
 import { householdRoutes } from './routes/households.ts';
+import { totpRoutes } from './routes/totp.ts';
 import { PasswordCheck } from './services.ts';
-import { findSession, sessionTokenHash } from './sessions.ts';
+import { findSession, isSteppedUp, sessionTokenHash } from './sessions.ts';
+import { isTotpEnabled, Totp } from './totp.ts';
 
 /** Request body limit in bytes (SPEC B-10). Receipt drafts (R-5) fit well below this. */
 export const BODY_LIMIT_BYTES = 64 * 1024;
@@ -21,6 +25,8 @@ export interface AppOptions {
   appOrigin: string;
   /** Address of the external reverse proxy as `web` sees it (ZN2, ADR 0004). */
   trustedProxy: string;
+  /** AES-256 key of the TOTP secrets (A-3, B-9), 32 bytes. */
+  totpKey: Buffer;
   /** Clock for sessions, codes and limits. Default: the system clock. */
   now?: () => Date;
   /** Default: argon2Passwords. */
@@ -29,6 +35,16 @@ export interface AppOptions {
 }
 
 const READING = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/** TOTP is obligatory for admins (A-3); the role is read at every request, like everywhere. */
+const isAdminWithoutTotp = (database: Database, userId: string): Promise<boolean> =>
+  database.withUser(userId, async (tx) => {
+    const roles = await tx
+      .select({ role: memberships.role })
+      .from(memberships)
+      .where(eq(memberships.userId, userId));
+    return roles.some(({ role }) => role === 'admin') && !(await isTotpEnabled(tx, userId));
+  });
 
 export function buildApp(options: AppOptions): FastifyInstance {
   const { database, appOrigin, trustedProxy, now = () => new Date() } = options;
@@ -74,6 +90,17 @@ export function buildApp(options: AppOptions): FastifyInstance {
     const session =
       tokenHash === undefined ? undefined : await findSession(database, tokenHash, now());
     if (session === undefined) throw unauthorized();
+    const rules = access.kind === 'account' ? access : undefined;
+    if (session.totpPending && rules?.pendingTotp !== true) throw unauthorized();
+    // A waiting session belongs to an account with TOTP.
+    if (!session.totpPending && rules?.adminWithoutTotp !== true) {
+      if (await isAdminWithoutTotp(database, session.userId)) {
+        throw new ApiError(403, 'totp_setup_required');
+      }
+    }
+    if (access.stepUp === true && !isSteppedUp(session, now())) {
+      throw new ApiError(403, 'step_up_required');
+    }
     request.session = session;
   });
 
@@ -82,8 +109,9 @@ export function buildApp(options: AppOptions): FastifyInstance {
     { config: { access: { kind: 'public', reason: 'health check of the container' } } },
     () => ({ status: 'ok' }),
   );
-  const services = { database, now, passwords, passwordCheck };
+  const services = { database, now, passwords, passwordCheck, totp: new Totp(options.totpKey) };
   accountRoutes(app, services);
+  totpRoutes(app, services);
   householdRoutes(app, services);
 
   return app;

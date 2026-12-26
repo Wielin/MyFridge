@@ -1,20 +1,44 @@
-// The API under test (PLAN F2.1, F2.2): the real application on a real PostgreSQL, with a clock
+// The API under test (PLAN F2.1-F2.3): the real application on a real PostgreSQL, with a clock
 // the test controls, called the way `web` calls it.
 //
 // Contract of the routes (web serves them under /api). Errors are JSON `{ error: <code> }`.
 //   POST  /register {founderCode, username, displayName, password}
 //           201 | 400 | 403 invalid_founder_code | 409 username_taken
 //           The code is used up and the account may create one household.
-//   POST  /login {username, password}   200 + cookie | 401 invalid_credentials | 429 too_many_attempts
+//   POST  /login {username, password}   200 {totpRequired} + cookie | 401 invalid_credentials
+//           429 too_many_attempts
+//           totpRequired: the session waits for a code; until then only /login/totp and /logout
+//           accept it, every other route that needs a session answers 401.
+//   POST  /login/totp {code}            200 + a new cookie | 401 invalid_code | 429
 //   POST  /logout                       204
 //   GET   /session                      200 {user: {id, username, displayName},
-//                                            household: {id, name, role} | null, expiresAt} | 401
+//                                            household: {id, name, role} | null, totpEnabled,
+//                                            expiresAt} | 401
 //   POST  /password {currentPassword, newPassword}   204 | 400 | 403 wrong_password
 //   POST  /households {name, founderCode?}           201 {id, name, role}
 //           403 founder_code_required (no right from registration and no code)
 //           403 invalid_founder_code | 409 already_in_household
 //   GET   /households/:householdId                   200 {id, name, role} | 404
 //   PATCH /households/:householdId {name}            200 {id, name, role} | 403 forbidden | 404
+//   POST  /totp/setup {password}        200 {secret, uri} | 403 wrong_password
+//           409 totp_already_set | 429
+//           The first setup. The secret is base32 and works only after /totp/confirm.
+//   POST  /totp/confirm {code}          200 {backupCodes} | 403 invalid_code | 409 no_totp_setup
+//           429
+//           Turns on the latest secret, from /totp/setup or /totp/replace. New cookie, and the
+//           other sessions of the account end. With TOTP already on (a new phone) it is
+//           sensitive too: 403 step_up_required.
+//   POST  /step-up {password, code}     204 | 403 step_up_failed | 429
+//           Opens the sensitive actions (A-4) for 5 minutes, in this session only.
+//   POST  /totp/replace {}              200 {secret, uri}    sensitive
+//   POST  /totp/backup-codes {}         200 {backupCodes}    sensitive
+//   A sensitive route without a step-up: 403 step_up_required.
+//   An admin without TOTP: 403 totp_setup_required everywhere except GET /session, /logout,
+//   /totp/setup and /totp/confirm.
+//   `code` is always a TOTP code or, except in /totp/confirm, a backup code. Wrong codes have one
+//   counter per account, wherever they are typed, with the limits of A-2.
+//   Registry: a sensitive route has `stepUp: true` in its access, a route for a session that
+//   waits for a code `pendingTotp: true`.
 //   A rejected password: 400 {error: 'weak_password', reason}, reason: too_short | too_long |
 //   common | contains_app_name | contains_username.
 //   429 carries Retry-After in seconds.
@@ -30,6 +54,7 @@ import { createDatabase, type Database } from '../../../apps/api/src/db/context.
 import { migrate } from '../../../apps/api/src/db/migrate.ts';
 import { createFounderCode, founderCodeHash } from '../../../apps/api/src/founder-code.ts';
 import { useTestDatabase, type TestDatabase } from './db.ts';
+import { Authenticator } from './totp.ts';
 
 /** Fastify is a dependency of apps/api, not of the tests. */
 type App = ReturnType<typeof buildApp>;
@@ -47,6 +72,9 @@ export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
 
 export const PASSWORD = 'zielony rower jedzie nad morze';
+
+/** The key that encrypts TOTP secrets (B-9), the same for every application in one test file. */
+export const TOTP_KEY = randomBytes(32);
 
 /** Starts at the real time and then moves only when told to. */
 export class TestClock {
@@ -159,6 +187,7 @@ export class Client {
 export interface SessionInfo {
   user: { id: string; username: string; displayName: string };
   household: { id: string; name: string; role: string } | null;
+  totpEnabled: boolean;
   expiresAt: string;
 }
 
@@ -171,6 +200,13 @@ export interface Account {
 export interface HouseholdAccount extends Account {
   householdId: string;
 }
+
+export interface Totp {
+  phone: Authenticator;
+  backupCodes: string[];
+}
+
+export type TotpAccount = Account & Totp;
 
 /** Fails with the body, so a red test says what the API answered. */
 export function expectStatus(reply: Reply, status: number, what: string): void {
@@ -225,14 +261,16 @@ export class ApiHarness {
   }
 
   /** Another instance on the same database and clock, e.g. after a restart. */
-  newApp(options: Partial<AppOptions> = {}): App {
-    const app = buildApp({
+  newApp(options: Partial<AppOptions> & { totpKey?: Buffer } = {}): App {
+    const settings = {
       database: this.database,
       appOrigin: APP_ORIGIN,
       trustedProxy: PROXY,
       now: this.clock.now,
+      totpKey: TOTP_KEY,
       ...options,
-    });
+    };
+    const app = buildApp(settings);
     this.#apps.push(app);
     return app;
   }
@@ -289,8 +327,55 @@ export class ApiHarness {
     return { id: row.id, username, client };
   }
 
-  /** An account that created its household through the API and is its admin. */
-  async founder(name = 'Dom'): Promise<HouseholdAccount> {
+  /** Turns TOTP on through the API, as a person with a phone does. */
+  async enableTotp(client: Client): Promise<Totp> {
+    const setup = await client.send('POST', '/totp/setup', {
+      body: { password: PASSWORD },
+    });
+    expectStatus(setup, 200, 'TOTP setup');
+    const phone = new Authenticator((setup.body as { secret: string }).secret, this.clock);
+    const confirm = await client.send('POST', '/totp/confirm', { body: { code: phone.code() } });
+    expectStatus(confirm, 200, 'TOTP confirmation');
+    return { phone, backupCodes: (confirm.body as { backupCodes: string[] }).backupCodes };
+  }
+
+  /** An account with TOTP and no household. */
+  async totpAccount(): Promise<TotpAccount> {
+    const account = await this.account();
+    return { ...account, ...(await this.enableTotp(account.client)) };
+  }
+
+  /** A new browser after the password alone: its session waits for a code. */
+  async passwordOnly(username: string): Promise<Client> {
+    const client = this.client();
+    const reply = await client.login(username);
+    expectStatus(reply, 200, 'the password');
+    expect(reply.body, 'the login asks for a code').toMatchObject({ totpRequired: true });
+    return client;
+  }
+
+  /** A new browser after both steps of the login. */
+  async signIn({ username, phone }: TotpAccount): Promise<Client> {
+    const client = await this.passwordOnly(username);
+    const reply = await client.send('POST', '/login/totp', { body: { code: phone.fresh() } });
+    expectStatus(reply, 200, 'the code');
+    return client;
+  }
+
+  /** Opens the sensitive actions in the session of the account. */
+  async stepUp({ client, phone }: TotpAccount): Promise<void> {
+    const body = { password: PASSWORD, code: phone.fresh() };
+    expectStatus(await client.send('POST', '/step-up', { body }), 204, 'step-up');
+  }
+
+  /** An admin able to act: the household and TOTP, both set up through the API. */
+  async founder(name = 'Dom'): Promise<HouseholdAccount & Totp> {
+    const founder = await this.founderWithoutTotp(name);
+    return { ...founder, ...(await this.enableTotp(founder.client)) };
+  }
+
+  /** An account that created its household through the API and is its admin, still without TOTP. */
+  async founderWithoutTotp(name = 'Dom'): Promise<HouseholdAccount> {
     const account = await this.account();
     const reply = await account.client.send('POST', '/households', { body: { name } });
     expectStatus(reply, 201, 'create household');

@@ -98,6 +98,8 @@ services:
       # Required, without a default: the Origin check (B-5) and the limit per address (ZN2).
       APP_ORIGIN: ${APP_ORIGIN:?set APP_ORIGIN in .env (see .env.example)}
       TRUSTED_PROXY: ${TRUSTED_PROXY:?set TRUSTED_PROXY in .env (see .env.example)}
+      # B-9: encrypts TOTP secrets. Only the API gets it, so a copy of the database is not enough.
+      TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:?set TOTP_ENCRYPTION_KEY in .env (see .env.example)}
     read_only: true
     tmpfs:
       - /tmp:mode=1777,size=16m

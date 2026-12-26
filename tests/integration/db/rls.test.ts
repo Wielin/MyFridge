@@ -9,12 +9,14 @@ import { createDatabase, type Database, type Tx } from '../../../apps/api/src/db
 import { migrate } from '../../../apps/api/src/db/migrate.ts';
 import {
   auditEvents,
+  backupCodes,
   founderCodes,
   householdGrants,
   households,
   loginAttempts,
   memberships,
   sessions,
+  totpCredentials,
   userCredentials,
   users,
 } from '../../../apps/api/src/db/schema.ts';
@@ -72,12 +74,14 @@ describe('[F1.2][B-2] row-level security on every table', () => {
     const tables = await appTables(db);
     expect(tables).toEqual([
       'audit_events',
+      'backup_codes',
       'founder_codes',
       'household_grants',
       'households',
       'login_attempts',
       'memberships',
       'sessions',
+      'totp_credentials',
       'user_credentials',
       'users',
     ]);
@@ -1256,5 +1260,110 @@ describe('[F2.1][B-2] registration, the right to create a household and login co
       await run((tx) => tx.delete(loginAttempts));
       expect(await counters(), name).toEqual(fresh);
     }
+  });
+});
+
+describe('[F2.3][D21] TOTP and backup codes belong to the account holder alone', () => {
+  const getDb = useTestDatabase((created) => migrate(created.owner));
+  let db: TestDatabase;
+  let app: Database;
+  let a: HouseholdFixture;
+  let b: HouseholdFixture;
+  beforeAll(() => {
+    db = getDb();
+    app = createDatabase(db.app);
+  });
+  beforeEach(async () => {
+    ({ a, b } = await twoHouseholds(db.admin));
+  });
+
+  const state = async (): Promise<{ totp: string[]; codes: string[] }> => ({
+    totp: (
+      await db.admin<{ line: string }[]>`
+        select user_id || '=' || failures as line from totp_credentials`
+    )
+      .map((row) => row.line)
+      .sort(),
+    codes: (
+      await db.admin<{ line: string }[]>`
+        select user_id || '=' || encode(code_hash, 'hex') as line from backup_codes`
+    )
+      .map((row) => row.line)
+      .sort(),
+  });
+
+  /** Contexts in which an account acts; the admin of a household is the strongest. */
+  const contexts = (): Record<string, <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>> => ({
+    'household admin': (fn) => app.withHousehold(a.household.id, a.admin.id, fn),
+    user: (fn) => app.withUser(a.admin.id, fn),
+  });
+
+  it('[F2.3][D21] an account sees only its own rows, also as the admin of the household', async () => {
+    for (const [name, run] of Object.entries(contexts())) {
+      const seen = await run(async (tx) => ({
+        totp: (await tx.select().from(totpCredentials)).map((row) => row.userId),
+        codes: (await tx.select().from(backupCodes)).map((row) => row.userId),
+      }));
+      expect(seen, name).toEqual({ totp: [a.admin.id], codes: [a.admin.id] });
+    }
+    // Before the account is known to be signed in there is nothing to see at all.
+    for (const run of [
+      <T>(fn: (tx: Tx) => Promise<T>) => app.withLogin(a.admin.username, fn),
+      <T>(fn: (tx: Tx) => Promise<T>) => app.withSession(a.sessions.admin.tokenHash, fn),
+    ]) {
+      expect(await run((tx) => tx.select().from(totpCredentials))).toEqual([]);
+      expect(await run((tx) => tx.select().from(backupCodes))).toEqual([]);
+    }
+  });
+
+  it('[F2.3][D21] changing and deleting without WHERE touches only the own rows', async () => {
+    const before = await state();
+    expect(before.totp).toContain(`${a.member.id}=0`);
+    await app.withHousehold(a.household.id, a.admin.id, async (tx) => {
+      await tx.update(totpCredentials).set({ failures: 7 });
+      await tx.delete(backupCodes);
+    });
+    expect(await state()).toEqual({
+      totp: before.totp.map((line) => line.replace(`${a.admin.id}=0`, `${a.admin.id}=7`)).sort(),
+      codes: before.codes.filter((line) => !line.startsWith(a.admin.id)),
+    });
+  });
+
+  it('[F2.3][D21] nobody gives TOTP or a backup code to another account', async () => {
+    const newcomer = await createUser(db.admin);
+    await db.admin`insert into memberships (household_id, user_id, role)
+                   values (${a.household.id}, ${newcomer.id}, 'member')`;
+    const before = await state();
+    for (const [name, run] of Object.entries(contexts())) {
+      // Otherwise an admin could open the account of a member with a code of their own.
+      for (const userId of [newcomer.id, a.member.id, b.admin.id]) {
+        const code = await errorOf(
+          run((tx) => tx.insert(backupCodes).values({ userId, codeHash: randomBytes(32) })),
+        );
+        expect(code, name).toMatch(/row-level security/);
+      }
+      const totp = await errorOf(
+        run((tx) =>
+          tx.insert(totpCredentials).values({ userId: newcomer.id, secret: randomBytes(48) }),
+        ),
+      );
+      expect(totp, name).toMatch(/row-level security/);
+    }
+    expect(await state()).toEqual(before);
+  });
+
+  it('[F2.3][A-3] a session that waits for a code cannot be stepped up', async () => {
+    const error = await errorOf(
+      app.withUser(a.admin.id, (tx) =>
+        tx.insert(sessions).values({
+          tokenHash: randomBytes(32),
+          userId: a.admin.id,
+          expiresAt: new Date(Date.now() + 60_000),
+          totpPending: true,
+          steppedUpAt: new Date(),
+        }),
+      ),
+    );
+    expect(error).toMatch(/check constraint/);
   });
 });

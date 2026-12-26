@@ -5,12 +5,20 @@ import type { RouteInfo } from '../../../apps/api/src/route-registry.ts';
 export interface RouteCaseShape {
   kind: 'public' | 'account' | 'household';
   role?: 'admin' | 'member';
+  /** A sensitive action: only shortly after a step-up (A-4, PLAN F2.3). */
+  stepUp?: boolean;
+  /** Also for a session that still waits for its TOTP code (A-3, PLAN F2.3). */
+  pendingTotp?: boolean;
   /** Identifiers of a foreign resource, by the names used in `RouteAccess.ids`. */
   ids?: Record<string, unknown>;
 }
 
 export const routeKey = (route: { method: string; url: string }): string =>
   `${route.method} ${route.url}`;
+
+/** Whether the registry gives the route a flag; a route without it does not carry the name. */
+export const hasFlag = (route: RouteInfo, flag: 'stepUp' | 'pendingTotp'): boolean =>
+  new Map<string, unknown>(Object.entries(route.access ?? {})).get(flag) === true;
 
 export function coverageProblems(
   routes: RouteInfo[],
@@ -39,6 +47,11 @@ export function coverageProblems(
     }
     if (testCase.kind !== access.kind) {
       problems.push(`${key}: ${access.kind} in the registry, ${testCase.kind} in the case`);
+    }
+    for (const flag of ['stepUp', 'pendingTotp'] as const) {
+      if (hasFlag(route, flag) !== (testCase[flag] ?? false)) {
+        problems.push(`${key}: the case and the registry differ in ${flag}`);
+      }
     }
     const params = [...route.url.matchAll(/:(\w+)/g)].map((match) => `params.${match[1] ?? ''}`);
     if (access.kind === 'household') {

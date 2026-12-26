@@ -9,6 +9,7 @@ const options = {
   database: {} as Database,
   appOrigin: APP_ORIGIN,
   trustedProxy: '192.0.2.10',
+  totpKey: Buffer.alloc(32, 1),
 };
 const app = buildApp(options);
 afterAll(() => app.close());

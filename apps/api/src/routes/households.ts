@@ -7,7 +7,7 @@ import { founderCodes, householdGrants, households, memberships } from '../db/sc
 import { ApiError, isUniqueViolation, notFound, unauthorized } from '../errors.ts';
 import { founderCodeHash } from '../founder-code.ts';
 import { audit, sessionOf, type Services } from '../services.ts';
-import { rotateSession, sessionCookie } from '../sessions.ts';
+import { lockSession, rotateSession, sessionCookie } from '../sessions.ts';
 import { invalidFounderCode } from './accounts.ts';
 
 export function householdRoutes(app: FastifyInstance, services: Services): void {
@@ -69,6 +69,7 @@ export function householdRoutes(app: FastifyInstance, services: Services): void 
         const created = await database.withNewHousehold(
           userId,
           async (tx, id) => {
+            await lockSession(tx, session);
             const [membership] = await tx
               .select({ role: memberships.role })
               .from(memberships)

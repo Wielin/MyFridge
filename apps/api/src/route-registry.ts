@@ -3,16 +3,26 @@
 // tests/security/api compares the registry with the IDOR cases.
 import type { FastifyInstance } from 'fastify';
 
+interface SessionRules {
+  /** A sensitive action: only shortly after a step-up in the same session (A-4). */
+  stepUp?: true;
+}
+
 export type RouteAccess =
   /** No session needed. */
   | { kind: 'public'; reason: string }
   /** Any signed-in account, also without a household; touches no household resource by id. */
-  | { kind: 'account'; reason: string }
+  | ({ kind: 'account'; reason: string } & SessionRules & {
+        /** Also a session that still waits for its TOTP code (A-3). */
+        pendingTotp?: true;
+        /** Also an admin who has no TOTP yet; closed to them otherwise (A-3). */
+        adminWithoutTotp?: true;
+      })
   /**
    * Only members of the household; `role: 'admin'` narrows it further. `ids` names every
    * identifier the client sends, e.g. `params.householdId` or `body.productId`.
    */
-  | { kind: 'household'; role: 'admin' | 'member'; ids: readonly string[] };
+  | ({ kind: 'household'; role: 'admin' | 'member'; ids: readonly string[] } & SessionRules);
 
 declare module 'fastify' {
   interface FastifyContextConfig {

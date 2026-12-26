@@ -24,6 +24,7 @@ import {
   sessionCookie,
   sessionTokenHash,
 } from '../sessions.ts';
+import { isTotpEnabled } from '../totp.ts';
 
 /** The same for an unknown, a used and an expired code. */
 export const invalidFounderCode = (): ApiError => new ApiError(403, 'invalid_founder_code');
@@ -92,19 +93,32 @@ export function accountRoutes(app: FastifyInstance, services: Services): void {
           .for('update');
         if (current?.passwordHash !== account.passwordHash) throw invalid();
         await deleteExpiredSessions(tx, userId, at);
-        await audit(tx, 'auth.login_succeeded', { actorUserId: userId });
-        return insertSession(tx, userId, at);
+        const totpPending = await isTotpEnabled(tx, userId);
+        // With TOTP the login has not succeeded yet.
+        if (!totpPending) await audit(tx, 'auth.login_succeeded', { actorUserId: userId });
+        return insertSession(tx, userId, at, { totpPending });
       });
       // The session this browser had before, whoever it belonged to.
       const previous = sessionTokenHash(request.headers.cookie);
       if (previous !== undefined) await deleteSession(database, previous);
-      return reply.header('set-cookie', sessionCookie(session, at)).send({ ok: true });
+      return reply
+        .header('set-cookie', sessionCookie(session, at))
+        .send({ totpRequired: session.totpPending });
     },
   );
 
   app.post(
     '/logout',
-    { config: { access: { kind: 'account', reason: 'ends only the own session' } } },
+    {
+      config: {
+        access: {
+          kind: 'account',
+          reason: 'ends only the own session',
+          pendingTotp: true,
+          adminWithoutTotp: true,
+        },
+      },
+    },
     async (request, reply) => {
       logoutBody.parse(request.body ?? {});
       const { tokenHash, userId } = sessionOf(request);
@@ -118,7 +132,11 @@ export function accountRoutes(app: FastifyInstance, services: Services): void {
 
   app.get(
     '/session',
-    { config: { access: { kind: 'account', reason: 'shows only the own account' } } },
+    {
+      config: {
+        access: { kind: 'account', reason: 'shows only the own account', adminWithoutTotp: true },
+      },
+    },
     async (request) => {
       const { userId, expiresAt } = sessionOf(request);
       return database.withUser(userId, async (tx) => {
@@ -132,7 +150,12 @@ export function accountRoutes(app: FastifyInstance, services: Services): void {
           .from(memberships)
           .innerJoin(households, eq(households.id, memberships.householdId))
           .where(eq(memberships.userId, userId));
-        return { user, household: household ?? null, expiresAt: expiresAt.toISOString() };
+        return {
+          user,
+          household: household ?? null,
+          totpEnabled: await isTotpEnabled(tx, userId),
+          expiresAt: expiresAt.toISOString(),
+        };
       });
     },
   );

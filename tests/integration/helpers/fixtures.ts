@@ -112,6 +112,15 @@ export async function createLoginAttempts(
   return keyHash;
 }
 
+/** TOTP that is on, with one backup code; random bytes of the right length (PLAN F2.3). */
+export async function createTotp(admin: Sql, userId: string): Promise<void> {
+  await admin`
+    insert into totp_credentials (user_id, secret, last_used_step)
+    values (${userId}, ${randomBytes(48)}, 1)`;
+  await admin`
+    insert into backup_codes (user_id, code_hash) values (${userId}, ${randomBytes(32)})`;
+}
+
 export interface HouseholdFixture {
   household: HouseholdRow;
   admin: UserRow;
@@ -129,6 +138,7 @@ async function household(admin: Sql, label: string): Promise<HouseholdFixture> {
   for (const { id, username } of [householdAdmin, member]) {
     await createHouseholdGrant(admin, id);
     await createLoginAttempts(admin, username);
+    await createTotp(admin, id);
   }
   return {
     household: row,
@@ -144,7 +154,7 @@ async function household(admin: Sql, label: string): Promise<HouseholdFixture> {
 
 /**
  * Households A and B, each with an admin, a member, their sessions, rights to create a household,
- * login counters and one audit event.
+ * login counters, TOTP and one audit event.
  */
 export async function twoHouseholds(
   admin: Sql,

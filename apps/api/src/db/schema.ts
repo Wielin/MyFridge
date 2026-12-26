@@ -1,6 +1,8 @@
 // Drizzle schema (PLAN F1.1, SPEC D1). Mirrors apps/api/migrations/*.sql, which are the source
 // of truth for the database; tests/integration/db/schema-roles.test.ts fails on any drift.
 import {
+  bigint,
+  boolean,
   customType,
   integer,
   pgTable,
@@ -60,7 +62,36 @@ export const sessions = pgTable('sessions', {
   createdAt: createdAt(),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  /** The password was right, the TOTP code is still missing (A-3). */
+  totpPending: boolean('totp_pending').notNull().default(false),
+  /** When the user confirmed their identity again in this session (A-4). */
+  steppedUpAt: timestamp('stepped_up_at', { withTimezone: true }),
 });
+
+/** TOTP of an account (A-3): encrypted secrets, the last used code and wrong attempts. */
+export const totpCredentials = pgTable('totp_credentials', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  secret: bytea('secret'),
+  pendingSecret: bytea('pending_secret'),
+  lastUsedStep: bigint('last_used_step', { mode: 'number' }),
+  failures: integer('failures').notNull().default(0),
+  lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
+  blockedUntil: timestamp('blocked_until', { withTimezone: true }),
+});
+
+/** Unused backup codes (A-3), only as hashes; using one deletes it. */
+export const backupCodes = pgTable(
+  'backup_codes',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    codeHash: bytea('code_hash').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.codeHash] })],
+);
 
 /** One-time codes for household founders (D20), created by the CLI; only the hash is stored. */
 export const founderCodes = pgTable('founder_codes', {

@@ -277,6 +277,16 @@ describe('[F2.1] settings of the API (B-5, ZN2)', () => {
     expect(env.APP_ORIGIN).toMatch(/^\$\{APP_ORIGIN:\?[^}]+\}$/);
     expect(env.TRUSTED_PROXY).toMatch(/^\$\{TRUSTED_PROXY:\?[^}]+\}$/);
   });
+
+  it('[F2.3][B-9] only the API gets the key that encrypts TOTP secrets, from .env and required', () => {
+    const env = Object.fromEntries(envEntries(service('api')));
+    expect(env.TOTP_ENCRYPTION_KEY).toMatch(/^\$\{TOTP_ENCRYPTION_KEY:\?[^}]+\}$/);
+    // Next to the database it would leave with the first stolen backup (ZN10).
+    const holders = Object.keys(services).filter((name) =>
+      JSON.stringify(service(name)).includes('TOTP_ENCRYPTION_KEY'),
+    );
+    expect(holders).toEqual(['api']);
+  });
 });
 
 describe('secrets come from the root .env (B-9)', () => {

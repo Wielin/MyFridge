@@ -33,12 +33,13 @@ Compose błędem (`${VAR:?…}`). Każda usługa dostaje tylko swoje hasła:
 | `MYFRIDGE_OWNER_PASSWORD` | `myfridge_owner` (właściciel tabel) | `migrate`        |
 | `MYFRIDGE_APP_PASSWORD`   | `myfridge_app` (z tą łączy się API) | `migrate`, `api` |
 
-Dwa ustawienia bez wartości domyślnej, oba dla `api` (brak zatrzymuje Compose):
+Trzy ustawienia bez wartości domyślnej, wszystkie dla `api` (brak zatrzymuje Compose):
 
-| Zmienna         | Co wpisać                                                                                                                                                           |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `APP_ORIGIN`    | adres aplikacji w przeglądarce, bez ścieżki i ukośnika na końcu, np. `https://fridge.example`; zmiany wysłane z innej strony są odrzucane (B-5)                     |
-| `TRUSTED_PROXY` | adres IP reverse proxy widziany przez `web` (ZN2): adres jego maszyny albo, gdy działa na tej samej, brama sieci Dockera; zły adres daje wszystkim jeden limit prób |
+| Zmienna               | Co wpisać                                                                                                                                                                                      |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_ORIGIN`          | adres aplikacji w przeglądarce, bez ścieżki i ukośnika na końcu, np. `https://fridge.example`; zmiany wysłane z innej strony są odrzucane (B-5)                                                |
+| `TRUSTED_PROXY`       | adres IP reverse proxy widziany przez `web` (ZN2): adres jego maszyny albo, gdy działa na tej samej, brama sieci Dockera; zły adres daje wszystkim jeden limit prób                            |
+| `TOTP_ENCRYPTION_KEY` | klucz szyfrujący sekrety TOTP (A-3, ZN10), raz wygenerowany: `openssl rand -base64 32`; kopię trzymaj poza tą maszyną i osobno od kopii bazy, bo z innym kluczem kody z telefonów nie działają |
 
 Bramę sieci pokazuje:
 

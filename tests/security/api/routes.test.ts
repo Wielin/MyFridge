@@ -1,5 +1,5 @@
-// PLAN F2.2: authorization of every route of the API (SPEC B-1, B-3, SPEC §6.1): IDOR between
-// households, roles, sessions and mass assignment. The routes come from the router, the cases
+// PLAN F2.2, F2.3: authorization of every route of the API (SPEC A-3, A-4, B-1, B-3, SPEC §6.1):
+// IDOR between households, roles, sessions, TOTP, step-up and mass assignment. The routes come from the router, the cases
 // from the table below; a route without a case fails the first test.
 //
 // A new route needs an entry in CASES. For a household route it says how to call it on a resource
@@ -8,15 +8,22 @@ import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { listRoutes, type RouteInfo } from '../../../apps/api/src/route-registry.ts';
 import {
-  Client,
   expectStatus,
   PASSWORD,
+  type Client,
   useApi,
   type HouseholdAccount,
   type Method,
   type Reply,
+  type Totp,
 } from '../../integration/helpers/api.ts';
-import { coverageProblems, routeKey, type RouteCaseShape } from '../helpers/route-coverage.ts';
+import { Authenticator } from '../../integration/helpers/totp.ts';
+import {
+  coverageProblems,
+  hasFlag,
+  routeKey,
+  type RouteCaseShape,
+} from '../helpers/route-coverage.ts';
 
 /** Household A, whose resources everybody tries to reach. */
 interface Target {
@@ -27,6 +34,8 @@ interface Target {
 interface RouteCase extends RouteCaseShape {
   /** A body the route accepts; only for routes that change state. */
   body?: () => Promise<Record<string, unknown>> | Record<string, unknown>;
+  /** Somebody the route serves and what they send, when a plain account would be refused. */
+  caller?: () => Promise<{ client: Client; body: Record<string, unknown> }>;
   /** Household routes: where the resources of A are, by the names of `ids`. */
   ids?: Record<string, (a: Target) => string>;
 }
@@ -38,6 +47,12 @@ describe('[F2.2][B-1] authorization of every route', () => {
   let b: HouseholdAccount;
 
   const householdId = (target: Target): string => target.admin.householdId;
+  /** An account that has just confirmed its identity again. */
+  const steppedUp = async (): Promise<{ client: Client; body: Record<string, unknown> }> => {
+    const account = await getApi().totpAccount();
+    await getApi().stepUp(account);
+    return { client: account.client, body: {} };
+  };
   const CASES: Record<string, RouteCase> = {
     'GET /health': { kind: 'public' },
     'POST /register': {
@@ -48,11 +63,53 @@ describe('[F2.2][B-1] authorization of every route', () => {
       kind: 'public',
       body: async () => ({ username: (await getApi().account()).username, password: PASSWORD }),
     },
-    'POST /logout': { kind: 'account', body: () => ({}) },
+    'POST /login/totp': {
+      kind: 'account',
+      pendingTotp: true,
+      body: () => ({ code: '123456' }),
+      caller: async () => {
+        const { username, phone } = await getApi().totpAccount();
+        const client = await getApi().passwordOnly(username);
+        return { client, body: { code: phone.fresh() } };
+      },
+    },
+    'POST /logout': { kind: 'account', pendingTotp: true, body: () => ({}) },
     'GET /session': { kind: 'account' },
     'POST /password': {
       kind: 'account',
       body: () => ({ currentPassword: PASSWORD, newPassword: 'niebieski czajnik gwizdze cicho' }),
+    },
+    'POST /totp/setup': { kind: 'account', body: () => ({ password: PASSWORD }) },
+    'POST /totp/confirm': {
+      kind: 'account',
+      body: () => ({ code: '123456' }),
+      caller: async () => {
+        const { client } = await getApi().account();
+        const reply = await client.send('POST', '/totp/setup', { body: { password: PASSWORD } });
+        expectStatus(reply, 200, 'TOTP setup');
+        const { secret } = reply.body as { secret: string };
+        return { client, body: { code: new Authenticator(secret, getApi().clock).code() } };
+      },
+    },
+    'POST /step-up': {
+      kind: 'account',
+      body: () => ({ password: PASSWORD, code: '123456' }),
+      caller: async () => {
+        const { client, phone } = await getApi().totpAccount();
+        return { client, body: { password: PASSWORD, code: phone.fresh() } };
+      },
+    },
+    'POST /totp/replace': {
+      kind: 'account',
+      stepUp: true,
+      body: () => ({}),
+      caller: steppedUp,
+    },
+    'POST /totp/backup-codes': {
+      kind: 'account',
+      stepUp: true,
+      body: () => ({}),
+      caller: steppedUp,
     },
     'POST /households': { kind: 'account', body: () => ({ name: 'Nowy dom' }) },
     'GET /households/:householdId': {
@@ -74,11 +131,13 @@ describe('[F2.2][B-1] authorization of every route', () => {
     routes = listRoutes(api.app);
   });
 
-  const setUp = async (): Promise<void> => {
+  /** Returns the admin of A with the phone. */
+  const setUp = async (): Promise<HouseholdAccount & Totp> => {
     const api = getApi();
     const admin = await api.founder('Dom A');
     a = { admin, member: await api.member(admin.householdId) };
     b = await api.founder('Dom B');
+    return admin;
   };
 
   const casesOf = (kind: RouteCase['kind']): [string, RouteCase][] => {
@@ -113,7 +172,13 @@ describe('[F2.2][B-1] authorization of every route', () => {
     ...(await getApi().admin`
     select h.name, h.created_at,
       (select jsonb_agg(to_jsonb(m) order by m.user_id) from memberships m
-        where m.household_id = h.id) as members
+        where m.household_id = h.id) as members,
+      (select jsonb_agg(jsonb_build_array(t.user_id, t.secret, t.pending_secret) order by t.user_id)
+        from totp_credentials t join memberships m using (user_id)
+        where m.household_id = h.id) as totp,
+      (select jsonb_agg(c.code_hash order by c.code_hash)
+        from backup_codes c join memberships m using (user_id)
+        where m.household_id = h.id) as backup_codes
     from households h where h.id = ${a.admin.householdId}`),
   ];
 
@@ -191,20 +256,25 @@ describe('[F2.2][B-1] authorization of every route', () => {
       // Strict means every unknown field, not a list of forbidden ones.
       surprise: true,
     };
-    // Counts of everything a request could create.
+    // Everything a request could create, and the secrets it could change.
     const totals = async (): Promise<unknown[]> => [
       ...(await getApi().admin`
       select (select count(*)::int from households) as households,
              (select count(*)::int from memberships) as memberships,
              (select count(*)::int from users) as users,
-             (select count(*)::int from sessions) as sessions`),
+             (select count(*)::int from sessions) as sessions,
+             (select jsonb_agg(jsonb_build_array(user_id, secret, pending_secret) order by user_id)
+               from totp_credentials) as totp,
+             (select jsonb_agg(code_hash order by code_hash) from backup_codes) as backup_codes`),
     ];
     for (const [key, testCase] of writes) {
       // Somebody the route would serve: the admin of A, or a founder before creating a household.
+      const caller = await testCase.caller?.();
       const client =
-        testCase.kind === 'household' ? a.admin.client : (await getApi().account()).client;
+        caller?.client ??
+        (testCase.kind === 'household' ? a.admin.client : (await getApi().account()).client);
       for (const [field, value] of Object.entries(smuggled)) {
-        const body = { ...(await testCase.body?.()), [field]: value };
+        const body = { ...(caller?.body ?? (await testCase.body?.())), [field]: value };
         const [method = '', pattern = ''] = key.split(' ');
         const url = pattern.replace(':householdId', a.admin.householdId);
         const before = [await stateOfA(), await totals()];
@@ -213,8 +283,100 @@ describe('[F2.2][B-1] authorization of every route', () => {
         expect([await stateOfA(), await totals()], `${key} with ${field}`).toEqual(before);
       }
       // Control: without the extra field the same request is accepted.
-      const accepted = await call(key, client);
+      const accepted = await call(key, client, { extra: caller?.body ?? {} });
       expect(accepted.status, `${key}: ${accepted.text}`).toBeLessThan(300);
+    }
+  });
+
+  /** Every route that needs a session, as the router has it: a new one is covered by itself. */
+  const sessionRoutes = (): string[] => {
+    const keys = routes.filter((route) => route.access?.kind !== 'public').map(routeKey);
+    expect(keys).toEqual(
+      expect.arrayContaining(['GET /session', 'PATCH /households/:householdId']),
+    );
+    return keys;
+  };
+  /** One session tries many routes: each from another address, or the request limit answers. */
+  const callAs = (key: string, client: Client): Promise<Reply> => call(key, client.copy());
+
+  it('[F2.3][A-3] with TOTP on, the password alone opens no route except giving the code and signing out', async () => {
+    const admin = await setUp();
+    const pending = await getApi().passwordOnly(admin.username);
+    const open = ['POST /login/totp', 'POST /logout'];
+    expect(
+      routes
+        .filter((route) => hasFlag(route, 'pendingTotp'))
+        .map(routeKey)
+        .sort(),
+    ).toEqual(open);
+    for (const key of sessionRoutes().filter((route) => !open.includes(route))) {
+      const before = await stateOfA();
+      const reply = await callAs(key, pending);
+      expectStatus(reply, 401, key);
+      expect(reply.text, key).not.toMatch(/Dom A|Ala/);
+      expect(await stateOfA(), key).toEqual(before);
+    }
+    // Control: the session was a real one all along, only the code was missing.
+    const code = admin.phone.fresh();
+    expectStatus(
+      await pending.send('POST', '/login/totp', { body: { code } }),
+      200,
+      'giving the code',
+    );
+    expectStatus(await call('GET /households/:householdId', pending), 200, 'after the code');
+  });
+
+  it('[F2.3][A-3] an admin without TOTP can only finish setting it up', async () => {
+    const api = getApi();
+    const founder = await api.founderWithoutTotp('Dom A');
+    const promoted = await api.member(founder.householdId);
+    a = { admin: founder, member: promoted };
+    expectStatus(await callAs('GET /households/:householdId', promoted.client), 200, 'as a member');
+    // Whoever becomes an admin later is held back too, in the session they already have.
+    await api.admin`update memberships set role = 'admin' where user_id = ${promoted.id}`;
+
+    const open = ['GET /session', 'POST /logout', 'POST /totp/setup', 'POST /totp/confirm'];
+    // Needs a session that waits for a code, which an account without TOTP never has.
+    const closed = sessionRoutes().filter((key) => ![...open, 'POST /login/totp'].includes(key));
+    for (const { client, username } of [founder, promoted]) {
+      for (const key of closed) {
+        const before = await stateOfA();
+        const reply = await callAs(key, client);
+        expectStatus(reply, 403, `${key} as ${username}`);
+        expect(reply.body, key).toMatchObject({ error: 'totp_setup_required' });
+        expect(await stateOfA(), key).toEqual(before);
+      }
+      const session = await client.send('GET', '/session');
+      expectStatus(session, 200, 'GET /session');
+      expect(session.body).toMatchObject({ household: { role: 'admin' }, totpEnabled: false });
+      await api.enableTotp(client);
+      expectStatus(await call('PATCH /households/:householdId', client), 200, 'after the setup');
+    }
+  });
+
+  it('[F2.3][A-4] every sensitive route gives 403 without a step-up and works after it', async () => {
+    const sensitive = Object.entries(CASES).filter(([, testCase]) => testCase.stepUp === true);
+    expect(sensitive.map(([key]) => key)).toEqual(
+      expect.arrayContaining(['POST /totp/replace', 'POST /totp/backup-codes']),
+    );
+    expect(
+      routes
+        .filter((route) => hasFlag(route, 'stepUp'))
+        .map(routeKey)
+        .sort(),
+    ).toEqual(sensitive.map(([key]) => key).sort());
+    const admin = await setUp();
+    for (const [key] of sensitive) {
+      // Fresh from a complete login: that alone is not a step-up.
+      const client = await getApi().signIn(admin);
+      const before = await stateOfA();
+      const refused = await call(key, client);
+      expectStatus(refused, 403, key);
+      expect(refused.body, key).toMatchObject({ error: 'step_up_required' });
+      expect(await stateOfA(), key).toEqual(before);
+      await getApi().stepUp({ ...admin, client });
+      const reply = await call(key, client);
+      expect(reply.status, `${key}: ${reply.text}`).toBeLessThan(300);
     }
   });
 });

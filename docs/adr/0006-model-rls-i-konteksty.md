@@ -118,5 +118,8 @@ gospodarstwa wzięty z żądania zamiast z sesji) nie może otworzyć cudzych da
 - **Liczniki logowań (F2.1, A-2):** `login_attempts` widzi i zmienia tylko kontekst logowania danego
   loginu. Każdy kontekst może natomiast usunąć liczniki starsze niż doba, żeby zgadywanie loginów nie
   zapełniło tabeli.
+- **TOTP i kody zapasowe (F2.3, D21):** `totp_credentials` i `backup_codes` widzi i zmienia tylko
+  właściciel konta (`app.user_id`), także w kontekście admina gospodarstwa. Aplikacja nie ma prawa
+  `DELETE` na `totp_credentials`.
 - Migracje z danymi jako `myfridge_owner` też podlegają politykom; będą wymagały własnej polityki
   albo opisanego wyjątku.

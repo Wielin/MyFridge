@@ -19,12 +19,14 @@ import { roleProblems } from '../helpers/role-check.ts';
 
 const TABLES = [
   'audit_events',
+  'backup_codes',
   'founder_codes',
   'household_grants',
   'households',
   'login_attempts',
   'memberships',
   'sessions',
+  'totp_credentials',
   'user_credentials',
   'users',
 ];
@@ -269,6 +271,9 @@ describe('[F1.1][B-2] database roles', () => {
       // D-F2-3: given at registration, used up when a household is created; never changed.
       household_grants: readWrite,
       login_attempts: readWrite,
+      // A-3: using a backup code deletes it; TOTP is replaced, never switched off by the API.
+      backup_codes: readWrite,
+      totp_credentials: ['INSERT', 'SELECT'],
       schema_migrations: [],
     });
 
@@ -295,7 +300,16 @@ describe('[F1.1][B-2] database roles', () => {
       households: ['name'],
       login_attempts: ['blocked_until', 'failures', 'last_failure_at'],
       memberships: ['role'],
+      // Not totp_pending or stepped_up_at: more rights always mean a new identifier (A-1).
       sessions: ['expires_at', 'last_seen_at'],
+      totp_credentials: [
+        'blocked_until',
+        'failures',
+        'last_failure_at',
+        'last_used_step',
+        'pending_secret',
+        'secret',
+      ],
       user_credentials: ['password_hash', 'updated_at'],
       users: ['display_name', 'username'],
     });
