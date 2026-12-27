@@ -13,6 +13,8 @@ CLAUDE.md
 node_modules/
 coverage/
 dist/
+/apps/web/build/
+.svelte-kit/
 *.tsbuildinfo
 
 #Notatki lokalne

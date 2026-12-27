@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    // Callbacks of page.evaluate run in the browser.
+    "lib": ["es2023", "dom", "dom.iterable"]
+  },
+  "include": ["**/*.ts"],
+  "exclude": []
+}

@@ -35,7 +35,8 @@
         "typescript-eslint",
         "prettier",
         "svelte",
-        "@types/node"
+        "@types/node",
+        "svelte-check"
       ],
       "groupName": "lint and types"
     },
@@ -49,6 +50,11 @@
       "matchDepTypes": ["devDependencies"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "devDependencies (non-major)"
+    },
+    {
+      "description": "The browsers of the E2E tests must match the test runner (tests/e2e/compose.yaml)",
+      "matchPackageNames": ["@playwright/test", "mcr.microsoft.com/playwright"],
+      "groupName": "playwright"
     }
   ]
 }

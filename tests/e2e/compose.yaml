@@ -1,0 +1,72 @@
+# Test-only additions to infra/compose.yaml (PLAN F2.6): `pnpm test:e2e` merges both files.
+#
+#   browsers (Chromium, WebKit) -> https://fridge.example -> tls -> web -> api -> db
+#
+# WebKit refuses a Secure cookie over plain http://localhost (checked with WebKit 27.2), and the
+# application makes no exception for tests, so tls stands in for the external reverse proxy of
+# ADR 0004. Paths are relative to infra/, the directory of the first file.
+services:
+  tls:
+    image: nginxinc/nginx-unprivileged:1.28-alpine@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8
+    volumes:
+      - ../tests/e2e/tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${E2E_CERTS:?set by tests/e2e/global-setup.ts}:/certs:ro
+    networks:
+      edge:
+        # TRUSTED_PROXY of this stack.
+        ipv4_address: 172.31.250.10
+        aliases: [fridge.example]
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'nc', '-z', '127.0.0.1', '443']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # Browsers from the image, pinned by digest, instead of a download during the tests. The runner
+  # on the host drives them over a WebSocket; client and server must be the same version
+  # (tests/tooling/e2e-config.test.ts).
+  browsers:
+    image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
+    user: pwuser
+    init: true
+    ipc: private
+    shm_size: 512m
+    working_dir: /repo
+    command:
+      [
+        node,
+        node_modules/@playwright/test/cli.js,
+        run-server,
+        --port,
+        '3000',
+        --host,
+        0.0.0.0,
+        --path,
+        '/${E2E_BROWSERS_SECRET:?set by playwright.config.ts}',
+      ]
+    volumes:
+      - ../node_modules:/repo/node_modules:ro
+    networks: [edge]
+    ports:
+      - '127.0.0.1:${E2E_BROWSERS_PORT:?set by tests/e2e/global-setup.ts}:3000'
+    depends_on:
+      tls:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('net').connect(3000).on('connect', () => process.exit(0)).on('error', () => process.exit(1))"
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24

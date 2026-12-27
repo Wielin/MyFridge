@@ -11,7 +11,10 @@
     "*.js",
     "tests/**/*.ts",
     "infra/**/*.ts",
-    "apps/*/src/**/*.ts",
+    "apps/api/src/**/*.ts",
+    "apps/web/scripts/**/*.ts",
     "packages/*/src/**/*.ts"
-  ]
+  ],
+  // Code for the browser has its own configuration.
+  "exclude": ["tests/e2e/**"]
 }

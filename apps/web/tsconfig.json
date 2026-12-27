@@ -1,0 +1,15 @@
+{
+  // Written by `svelte-kit sync`, which `pnpm lint` and `pnpm typecheck` run first.
+  "extends": "$app/tsconfig",
+  "compilerOptions": {
+    // The same strictness as tsconfig.base.json.
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "useUnknownInCatchVariables": true
+  },
+  "include": ["src", "vite.config.ts"]
+}

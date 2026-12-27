@@ -111,6 +111,18 @@ describe('images (B-7: pinned by digest, multi-stage)', () => {
   });
 });
 
+describe('[F2.6] web image (B-7, B-8)', () => {
+  it('[F2.6][B-7] is built in stages from the lockfile; the runtime stage has no Node or pnpm', () => {
+    const dockerfile = repoFile('apps/web/Dockerfile');
+    expect(fromLines(dockerfile).length).toBeGreaterThanOrEqual(2);
+    expect(dockerfile).toMatch(/pnpm install --frozen-lockfile/);
+    const runtime = lastStage(dockerfile);
+    expect(runtime).toMatch(/^nginxinc\/nginx-unprivileged:/);
+    expect(runtime).not.toMatch(/\b(node|pnpm|corepack|npm|apt-get|apk)\b/);
+    expect(runtime).toMatch(/^USER\s+(?!0\b|root\b)\S+/m);
+  });
+});
+
 describe('API container (B-8, B-10)', () => {
   const api = service('api');
 
@@ -388,5 +400,16 @@ describe('web nginx config: what the browser gets through the proxy (B-6, B-10)'
     expect(headers).toContain('X-Forwarded-Proto $http_x_forwarded_proto');
     expect(headers).toContain('X-Forwarded-For $proxy_add_x_forwarded_for');
     expect(headers.join('\n')).not.toMatch(/X-Forwarded-Proto \$scheme/);
+  });
+
+  it('[F2.6][B-4] sets headers only for the whole server: a location with one loses the others', () => {
+    const headers = directives('add_header');
+    expect(headers.length).toBeGreaterThanOrEqual(6);
+    for (const header of headers) expect(header).toMatch(/ always$/);
+    const locations = [
+      ...repoFile('infra/nginx/web.conf').matchAll(/^ *location [^{]*\{([^}]*)\}/gm),
+    ];
+    expect(locations.length).toBeGreaterThanOrEqual(2);
+    for (const [text] of locations) expect(text).not.toMatch(/add_header/);
   });
 });

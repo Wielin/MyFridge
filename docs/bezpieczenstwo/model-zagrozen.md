@@ -142,9 +142,8 @@ limity zasobów (B-10).
 
 Tekst z paragonu (lub wpisany ręcznie) zawiera znaczniki, które przeglądarka wykonuje. **Wpływ:**
 przejęcie sesji. **Zabezpieczenia:** domyślne escapowanie Svelte, zakaz `{@html}` wymuszony
-linterem, CSP bez `unsafe-inline` dla skryptów (B-4, F2.6). Uwaga dla F2.6: `adapter-static` generuje w `index.html` skrypt startowy inline, więc CSP bez
-`unsafe-inline` wymaga skrótów (hash) z buildu w nagłówku z `web.conf` albo CSP w znaczniku meta;
-wybór zapisze ADR w F2.6.
+linterem, CSP bez `unsafe-inline` dla skryptów (B-4, F2.6). Skrypt startowy SvelteKit jest
+dopuszczony skrótem SHA-256 liczonym przy budowie obrazu (ADR 0011).
 
 ### K16: Retencja kopii 5 dni
 
@@ -259,7 +258,7 @@ TLS, certyfikat i token DNS są poza stosem (ADR 0004). Reverse proxy widzi cał
 ciasteczka sesji, a odcinek reverse proxy → `web` to zwykły HTTP. **Wpływ:** przejęcie reverse
 proxy lub dostęp do portu `web` z pominięciem proxy daje podsłuch i modyfikację ruchu.
 **Zabezpieczenia po stronie aplikacji:** stos nie przechowuje żadnego sekretu TLS ani DNS, `web`
-domyślnie słucha tylko na loopbacku, nagłówki bezpieczeństwa (HSTS, docelowo CSP) ustawia `web`,
+domyślnie słucha tylko na loopbacku, nagłówki bezpieczeństwa (HSTS, CSP) ustawia `web`,
 więc nie zależą od konfiguracji proxy. **Założenie wdrożeniowe (ADR 0004):** port `web` osiąga
 tylko reverse proxy. Ryzyko szczątkowe przyjęte.
 Gdy port `web` jest osiągalny z pominięciem proxy (np. `WEB_BIND` na adresie LAN bez ograniczeń),

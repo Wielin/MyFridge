@@ -1,7 +1,7 @@
 # infra
 
 Stos Docker Compose: `db` (PostgreSQL 16), `migrate` (jednorazowo: role i migracje, z obrazu
-`api`), `api` (Fastify), `web` (nginx: pliki statyczne,
+`api`), `api` (Fastify), `web` (nginx: zbudowana aplikacja,
 brama `/api`, nagłówki bezpieczeństwa; jedyny publikowany port). TLS kończy się w zewnętrznym
 reverse proxy, poza tym stosem. Usługi są w `infra/compose.yaml`, punkt wejścia to `compose.yaml`
 w katalogu głównym. Sieci i blokada egress: `docs/adr/0002-siec-i-egress.md`; TLS:
@@ -65,7 +65,8 @@ docker compose up -d --build --wait
 ```
 
 `web` słucha na `WEB_BIND:WEB_PORT` z `.env` (puste = `127.0.0.1:8080`), zwykłym HTTP. Na ten
-adres kieruje ruch reverse proxy z TLS. Nagłówek HSTS wysyła `web`. Reverse proxy musi przekazywać
+adres kieruje ruch reverse proxy z TLS. HSTS, CSP i pozostałe nagłówki bezpieczeństwa wysyła `web`
+(ADR 0011); reverse proxy nie powinno ich zmieniać ani powtarzać. Reverse proxy musi przekazywać
 oryginalny nagłówek `Host`: na inną nazwę niż w `APP_ORIGIN` `web` odpowiada kodem 421.
 
 `migrate` zakłada role i stosuje nowe migracje, potem się kończy; `api` startuje dopiero po jej
@@ -133,3 +134,6 @@ docker compose up -d --build --wait
   `docker inspect`, sekrety, role i migracje bazy, CLI z obrazu, brak tokenu DNS, read-only FS,
   egress, HSTS i limit 413 na `web`, potem usuwa wszystko (`tests/infra/runtime.docker.test.ts`).
   TLS jest poza stosem, więc całą ścieżkę sprawdza tylko `pnpm check:tls` na wdrożeniu.
+- `pnpm test:e2e`: osobny projekt `myfridge-e2e` z tych samych obrazów, z testowym terminatorem TLS i
+  przeglądarkami w kontenerze (`tests/e2e/compose.yaml`, ADR 0011). Porty `127.0.0.1:18081` i `:18082`,
+  sieć `172.31.250.0/24`. Zrzuty z testów, które padły: `myfridge-e2e-results` w katalogu tymczasowym.

@@ -1,6 +1,8 @@
 # Build context = repo root (infra/compose.yaml). Send only what images need.
 **/node_modules
 **/dist
+**/.svelte-kit
+apps/web/build
 .git
 .github
 dokumenty

@@ -165,8 +165,8 @@ export default defineConfig(
     },
   },
 
-  // Svelte components. Not type-aware yet: .svelte files are outside tsconfig
-  // until apps/web exists.
+  // Svelte components. Not type-aware: their types are checked by svelte-check
+  // (`pnpm typecheck`).
   {
     files: ['**/*.svelte'],
     // strict (not type-checked) registers the @typescript-eslint plugin for <script lang="ts">;
@@ -182,6 +182,8 @@ export default defineConfig(
       // XSS: {@html} is banned project-wide (SPEC, CLAUDE.md "Frontend").
       'svelte/no-at-html-tags': 'error',
       '@typescript-eslint/no-explicit-any': 'error',
+      // TypeScript knows the globals of the browser and reports unknown names (svelte-check).
+      'no-undef': 'off',
     },
   },
 );

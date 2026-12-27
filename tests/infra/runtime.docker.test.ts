@@ -258,6 +258,122 @@ describe('web as the single entry point (ADR 0004)', () => {
   });
 });
 
+describe('[F2.6] headers and files of the web application (B-4, ZN9)', () => {
+  /** The policy as directive -> sources; fails unless the answer carries exactly one. */
+  function policyOf(res: Response): Map<string, string[]> {
+    const header = res.headers.get('content-security-policy') ?? '';
+    // fetch joins repeated headers with a comma, which no directive of ours contains.
+    expect(header, res.url).not.toBe('');
+    expect(header, res.url).not.toContain(',');
+    const directives = header
+      .split(';')
+      .map((part) => part.trim().split(/\s+/))
+      .filter(([name]) => name !== undefined && name !== '');
+    const policy = new Map(directives.map(([name = '', ...sources]) => [name, sources]));
+    expect(policy.size, 'a repeated directive is ignored by browsers').toBe(directives.length);
+    return policy;
+  }
+
+  /** Pages, a file, the API, and refusals of web and of the API. */
+  const everyKind = async (): Promise<Response[]> => {
+    const page = await fetch(`${baseUrl}/`);
+    const asset = /(?:src|href)="(\/_app\/[^"]+)"/.exec(await page.clone().text())?.[1];
+    if (asset === undefined) throw new Error('the page refers to no file of the application');
+    return [
+      page,
+      await fetch(`${baseUrl}${asset}`),
+      await fetch(`${baseUrl}/_app/none.js`),
+      await fetch(`${baseUrl}/api/health`),
+      await fetch(`${baseUrl}/api/session`),
+      await fetch(`${baseUrl}/api/health`, { method: 'POST', body: 'a'.repeat(70_000) }),
+    ];
+  };
+
+  it('[F2.6][B-4] every answer carries the policy of B-4, without unsafe-inline for scripts', async () => {
+    const answers = await everyKind();
+    expect(answers.map(({ status }) => status)).toEqual([200, 200, 404, 200, 401, 413]);
+    for (const res of answers) {
+      const policy = policyOf(res);
+      for (const name of ['default-src', 'connect-src', 'worker-src']) {
+        expect(policy.get(name), `${name} of ${res.url}`).toEqual(["'self'"]);
+      }
+      const scripts = policy.get('script-src') ?? [];
+      expect(scripts, res.url).toContain("'self'");
+      for (const source of scripts) {
+        expect(source, res.url).toMatch(/^'(self|sha256-[A-Za-z0-9+/]{43}=)'$/);
+      }
+      // Not covered by default-src.
+      expect(policy.get('base-uri'), res.url).toEqual(["'none'"]);
+      expect(policy.get('form-action'), res.url).toEqual(["'self'"]);
+      expect(policy.get('object-src'), res.url).toEqual(["'none'"]);
+      // Nothing else may loosen it, e.g. script-src-elem or a style source of another host.
+      const loose = [...policy].filter(([, sources]) =>
+        sources.some((source) => /unsafe-(inline|eval)|\*|^https?:|^data:|^blob:/.test(source)),
+      );
+      expect(loose, res.url).toEqual([]);
+    }
+  });
+
+  it('[F2.6][B-4] the policy allows exactly the inline scripts of the page that is served', async () => {
+    const res = await fetch(`${baseUrl}/`);
+    const html = await res.clone().text();
+    const inline = [...html.matchAll(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(
+      (m) =>
+        `'sha256-${createHash('sha256')
+          .update(m[1] ?? '')
+          .digest('base64')}'`,
+    );
+    expect(inline.length).toBeGreaterThan(0);
+    const allowed = (policyOf(res).get('script-src') ?? []).filter((s) => s.startsWith("'sha256-"));
+    expect(allowed.sort()).toEqual([...new Set(inline)].sort());
+  });
+
+  it('[F2.6][ZN9] no answer may be shown in a frame', async () => {
+    for (const res of await everyKind()) {
+      expect(policyOf(res).get('frame-ancestors'), res.url).toEqual(["'none'"]);
+      expect(res.headers.get('x-frame-options'), res.url).toBe('DENY');
+    }
+  });
+
+  it('[F2.6][B-4] every answer forbids guessing of types and sending of the address', async () => {
+    for (const res of await everyKind()) {
+      expect(res.headers.get('x-content-type-options'), res.url).toBe('nosniff');
+      expect(res.headers.get('referrer-policy'), res.url).toBe('no-referrer');
+      expect(res.headers.get('strict-transport-security'), res.url).toMatch(/max-age=\d+/);
+    }
+  });
+
+  it('[F2.6][B-4] an address of the application gets the page, a missing file 404 and no page', async () => {
+    const start = await (await fetch(`${baseUrl}/`)).text();
+    for (const path of ['/login', '/invitation', '/a/b/c']) {
+      const res = await fetch(`${baseUrl}${path}`);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get('content-type'), path).toMatch(/^text\/html/);
+      expect(await res.text(), path).toBe(start);
+    }
+    // The last two are pages of the nginx image.
+    const missing = ['/_app/none.js', '/_app/immutable/none.css', '/none.js', '/none.wasm'];
+    for (const path of [...missing, '/index.html', '/50x.html']) {
+      const res = await fetch(`${baseUrl}${path}`);
+      expect(res.status, path).toBe(404);
+      expect(await res.text(), path).not.toContain('_app/immutable');
+    }
+  });
+
+  it('[F2.6][ZN7] the page is never taken from a cache, and the API keeps its single no-store', async () => {
+    // Also a missing file: an error kept for a year would outlive its repair.
+    const missing = '/_app/immutable/none.js';
+    for (const path of ['/', '/login', '/api/health', '/api/session', missing]) {
+      const res = await fetch(`${baseUrl}${path}`);
+      expect(res.headers.get('cache-control'), path).toBe('no-store');
+    }
+    // Names with a hash of the content: a new build has new names.
+    const [, asset] = await everyKind();
+    expect(asset?.url).toContain('/_app/immutable/');
+    expect(asset?.headers.get('cache-control')).toMatch(/max-age=31536000.*immutable/);
+  });
+});
+
 describe('secrets (B-9)', () => {
   it('passes the database password from the env file to the database only', () => {
     const dbEnv = inspect('db').Config.Env ?? [];

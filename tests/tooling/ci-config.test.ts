@@ -129,6 +129,12 @@ describe('[F0.2][B-7] CI workflow (.github/workflows/ci.yml)', () => {
     expect(integration).toBeLessThan(stepIndex(osvScanner));
   });
 
+  it('[F2.6][B-4] runs the browser tests on the images, after the checks of the stack', () => {
+    const e2e = stepIndex((step) => step.run?.trim() === 'pnpm test:e2e');
+    expect(e2e).toBeGreaterThan(stepIndex(runs('pnpm test:infra')));
+    expect(e2e).toBeLessThan(stepIndex(osvScanner));
+  });
+
   it('scans the pnpm lockfile with OSV-Scanner', () => {
     const osv = ciJob?.steps[stepIndex(osvScanner)];
     expect(osv?.with?.args).toBe('scan source --lockfile=pnpm-lock.yaml');

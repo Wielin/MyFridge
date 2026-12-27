@@ -1,0 +1,95 @@
+:root {
+  color-scheme: light;
+  --ink: #17231d;
+  --quiet: #4c5b53;
+  --paper: #f4f7f5;
+  --card: #fff;
+  --line: #74837b;
+  --accent: #17603f;
+  --accent-strong: #0f4a2f;
+  --error: #a3201b;
+  --error-paper: #fdeeed;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button,
+input {
+  font: inherit;
+  min-height: 3rem;
+  border-radius: 0.5rem;
+}
+
+input {
+  width: 100%;
+  padding: 0 0.75rem;
+  color: inherit;
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+
+button {
+  padding: 0 1.25rem;
+  font-weight: 600;
+  color: #fff;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  cursor: pointer;
+}
+
+button.secondary {
+  color: var(--accent);
+  background: transparent;
+}
+
+/* On a touch screen the colour would stay after the tap. */
+@media (hover: hover) {
+  button:hover {
+    background: var(--accent-strong);
+  }
+
+  button.secondary:hover {
+    background: #e3ede7;
+  }
+}
+
+/* Seen only by screen readers: the title of a new page, see vite.config.ts. */
+#svelte-announcer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
