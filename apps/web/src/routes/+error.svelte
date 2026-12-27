@@ -1,8 +1,9 @@
 <script lang="ts">
   import { page } from '$app/state';
+  import Title from '#lib/Title.svelte';
 </script>
 
-<svelte:head><title>Błąd – MyFridge</title></svelte:head>
+<Title text="Błąd" />
 
 <main>
   <h1>Nie udało się otworzyć strony</h1>

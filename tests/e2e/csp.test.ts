@@ -1,8 +1,8 @@
 // The Content Security Policy at work in the browser (PLAN F2.6, SPEC B-4, K15). The header itself
 // is checked in tests/infra/runtime.docker.test.ts; that ordinary use causes no violation, in
 // every E2E test (tests/e2e/helpers/app.ts).
-import { createAccount, signIn } from './helpers/accounts.ts';
-import { expect, logIn, loginHeading, test } from './helpers/app.ts';
+import { addMember, createHousehold } from './helpers/accounts.ts';
+import { expect, loginHeading, logInWithCode, test } from './helpers/app.ts';
 
 test('[F2.6][B-4][B-8] injected scripts, handlers and foreign connections are blocked', async ({
   page,
@@ -39,16 +39,22 @@ test('[F2.6][B-4][B-8] injected scripts, handlers and foreign connections are bl
 
 test('[F2.6][B-4][K15] names with markup are shown as text', async ({ page }) => {
   const markup = '<img src=x onerror=alert(1)>';
-  const account = await createAccount(`Ala ${markup}`);
-  await (await signIn(account)).post('/households', { name: `Dom ${markup}` });
+  // With TOTP on: an admin without it sees no data at all (A-3).
+  const household = await createHousehold(`Dom ${markup}`, `Ala ${markup}`);
+  await addMember(household, `Ola ${markup}`);
   const dialogs: string[] = [];
   page.on('dialog', (dialog) => {
     dialogs.push(dialog.message());
     void dialog.dismiss();
   });
-  await logIn(page, account);
+  await logInWithCode(page, household.admin, household.codes[0]);
   await expect(page.getByText(`Ala ${markup}`)).toBeVisible();
   await expect(page.getByText(`Dom ${markup}`)).toBeVisible();
+  await page.getByRole('link', { name: 'Domownicy' }).click();
+  // Also in the question before a change, which repeats the name.
+  const row = page.getByRole('listitem').filter({ hasText: `Ola ${markup}` });
+  await row.getByRole('button', { name: 'Usuń z gospodarstwa' }).click();
+  await expect(page.getByRole('dialog').getByText(`Ola ${markup}`)).toBeVisible();
   await expect(page.locator('img[src="x"]')).toHaveCount(0);
   expect(dialogs).toEqual([]);
 });

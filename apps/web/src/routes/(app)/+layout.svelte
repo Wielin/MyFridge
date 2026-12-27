@@ -2,14 +2,15 @@
   import { onMount, type Snippet } from 'svelte';
   import { resolve } from '$app/paths';
   import FormError from '#lib/FormError.svelte';
-  import { followLogout, logOut } from '#lib/logout.ts';
+  import { logOut } from '#lib/logout.ts';
+  import { followOtherTabs, startAgain } from '#lib/tabs.ts';
 
   const { children }: { children: Snippet } = $props();
 
   let failed = $state(false);
   let busy = false;
 
-  onMount(followLogout);
+  onMount(() => followOtherTabs(startAgain));
 
   async function leave(): Promise<void> {
     if (busy) return;

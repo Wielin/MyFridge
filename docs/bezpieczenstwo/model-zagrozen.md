@@ -71,7 +71,10 @@ Aplikacja nie zna adresów e-mail ani innych danych kontaktowych, więc kto ma l
 zaproszenia, ten dołącza do gospodarstwa i sam ustala login. **Wpływ:** wejście obcej osoby do gospodarstwa. **Zabezpieczenia:** TTL 24 h, jednorazowość,
 odwołanie, przekazanie osobiście lub kodem QR; admin widzi nowych członków i może ich usunąć (A-6,
 A-8, F2.4). Gdy admin traci rolę lub odchodzi, znikają wszystkie otwarte zaproszenia, więc nie wróci
-linkiem utworzonym wcześniej (ADR 0009). Ograniczenie opisane w dokumentacji.
+linkiem utworzonym wcześniej (ADR 0009). Działa to też w drugą stronę: link nie mówi, do czyjego
+gospodarstwa prowadzi, więc ktoś obcy może podsunąć własny. Dołączenie wymaga osobnego kliknięcia, a
+ekran ostrzega, żeby przyjmować zaproszenia tylko od znanych osób (F2.6). Ograniczenie opisane w
+dokumentacji.
 
 ### K5: Jedyny admin traci hasło i TOTP
 
@@ -175,7 +178,7 @@ endpoincie (B-1) i druga warstwa w bazie, RLS (B-2); test dwóch gospodarstw na 
 
 Link lub kod QR trafia do niepowołanej osoby albo token da się zgadnąć. **Wpływ:** wejście do
 gospodarstwa. **Zabezpieczenia:** losowy token, w bazie tylko hash, TTL 24 h, jednorazowość,
-odwołanie (A-6, F2.4). Token stoi w linku po `#`, więc nie trafia do logów serwerów, a członkostwo bez
+odwołanie (A-6, F2.4). Kod QR rysuje przeglądarka admina, bez zewnętrznej usługi (F2.6). Token stoi w linku po `#`, więc nie trafia do logów serwerów, a członkostwo bez
 ważnego zaproszenia odrzuca sama baza (ADR 0009). Związane z K4.
 
 ### ZM3: Przejęcie konta

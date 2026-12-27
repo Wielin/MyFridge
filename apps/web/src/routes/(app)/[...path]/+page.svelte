@@ -1,8 +1,9 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
+  import Title from '#lib/Title.svelte';
 </script>
 
-<svelte:head><title>Nie ma takiej strony – MyFridge</title></svelte:head>
+<Title text="Nie ma takiej strony" />
 
 <h1>Nie ma takiej strony</h1>
 <p><a href={resolve('/(app)')}>Wróć na początek</a></p>

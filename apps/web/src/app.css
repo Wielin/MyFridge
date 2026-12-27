@@ -32,6 +32,23 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+a {
+  color: var(--accent);
+}
+
 p {
   margin: 0;
   overflow-wrap: anywhere;
@@ -57,6 +74,43 @@ input {
   border: 1px solid var(--line);
 }
 
+input[type='checkbox'] {
+  flex: none;
+  width: 1.5rem;
+  min-height: 1.5rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+label {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+}
+
+form {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.help {
+  color: var(--quiet);
+}
+
+/* A row of buttons that wraps on a narrow screen. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+/* A link with the target size of a button. */
+.step {
+  display: inline-flex;
+  align-items: center;
+  min-height: 3rem;
+}
+
 button {
   padding: 0 1.25rem;
   font-weight: 600;
@@ -71,6 +125,11 @@ button.secondary {
   background: transparent;
 }
 
+button.danger {
+  background: var(--error);
+  border-color: var(--error);
+}
+
 /* On a touch screen the colour would stay after the tap. */
 @media (hover: hover) {
   button:hover {
@@ -79,6 +138,10 @@ button.secondary {
 
   button.secondary:hover {
     background: #e3ede7;
+  }
+
+  button.danger:hover {
+    background: #7f1814;
   }
 }
 

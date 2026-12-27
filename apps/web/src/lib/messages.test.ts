@@ -26,6 +26,24 @@ describe('[F2.6][A-2] waiting time in words', () => {
   });
 });
 
+describe('[F2.6][A-1] a refused password', () => {
+  const refused = (reason?: string): string =>
+    messageFor(new RequestError('weak_password', 400, undefined, reason));
+
+  it('comes with the rule of D23 it breaks', () => {
+    const reasons = ['too_short', 'too_long', 'common', 'contains_app_name', 'contains_username'];
+    expect(refused('too_short')).toContain('14 znaków');
+    expect(refused('too_long')).toContain('128 znaków');
+    expect(new Set(reasons.map(refused)).size).toBe(reasons.length);
+  });
+
+  it('is explained in general when the rule is unknown', () => {
+    for (const reason of [undefined, 'constructor', '<img src=x>']) {
+      expect(refused(reason)).toBe('To hasło jest za słabe. Wybierz inne.');
+    }
+  });
+});
+
 describe('[F2.6][B-4] errors of the server on the screen', () => {
   it('never shows a code or a text it does not know', () => {
     for (const error of [

@@ -2,8 +2,8 @@
 
 - Status: przyjęta
 - Data: 2026-12-27
-- Faza: F2.6 (blok C1)
-- Wymagania: A-1, B-4, B-7, B-8, N-2, D2, K1, K15, ZN7, ZN9
+- Faza: F2.6
+- Wymagania: A-1, A-3, A-6, B-4, B-7, B-8, N-2, D2, K1, K15, ZN7, ZN9
 
 ## Kontekst
 
@@ -36,12 +36,18 @@ nie zadziała bez TLS.
    nazwie są przechowywane przez rok. Brakujący plik to 404, nigdy strona aplikacji.
    Wszystkie `add_header` są na poziomie `server`, bo jeden taki wpis w `location` kasuje pozostałe.
 6. **Wylogowanie ma jedno miejsce czyszczenia danych** (`apps/web/src/lib/logout.ts`) i kończy się
-   wczytaniem nowego dokumentu, więc żadna zmienna aplikacji go nie przeżywa (ZN7). Pozostałe karty
-   dowiadują się przez `BroadcastChannel` i robią to samo. F4.2 i F5.1 dopisują swoje dane w tym miejscu.
+   wczytaniem nowego dokumentu, więc żadna zmienna aplikacji go nie przeżywa (ZN7). F4.2 i F5.1
+   dopisują swoje dane w tym miejscu. Karty jednej przeglądarki mają wspólną sesję, więc o wylogowaniu,
+   zalogowaniu oraz dołączeniu do gospodarstwa i wyjściu z niego pozostałe dowiadują się przez
+   `BroadcastChannel` (`apps/web/src/lib/tabs.ts`) i wczytują się od nowa.
 7. **E2E (`pnpm test:e2e`)** stawia osobny projekt Compose z tych samych obrazów i dokłada dwie usługi
    testowe: `tls` (nginx w roli zewnętrznego reverse proxy z ADR 0004) i `browsers` (Chromium i WebKit z
    obrazu Playwright). W kodzie aplikacji nie ma wyjątku dla testów. Każdy test pada przy dowolnym
    naruszeniu CSP.
+8. **Kody QR rysuje przeglądarka** (`apps/web/src/lib/Qr.svelte`): link zaproszenia i sekret TOTP nie
+   trafiają do żadnej usługi. Paczka `qr` nie ma zależności ani skryptów instalacyjnych i ma podpisane
+   pochodzenie (B-7). Bierzemy z niej samą siatkę pól, a SVG powstaje w szablonie, bo gotowy tekst SVG
+   wymagałby `{@html}`. Testy odczytują kod z obrazu ekranu tak, jak zrobiłby to aparat.
 
 ## Rozważone alternatywy
 
