@@ -224,6 +224,22 @@ describe('[F2.2][A-5] creating a household', () => {
     expectStatus(await create(client, 'ż'.repeat(100)), 201, '100 characters');
   });
 
+  it('[F10.1][A-5] a name that nobody can see is refused, also when renaming', async () => {
+    const api = getApi();
+    const { client, householdId } = await api.founder('Dom');
+    const newcomer = await api.account();
+    for (const name of ['\u200b', '\u3164', '\u2800', '\u{1d159}']) {
+      const what = JSON.stringify(name);
+      expectStatus(await create(newcomer.client, name), 400, `create ${what}`);
+      const renamed = await client.send('PATCH', `/households/${householdId}`, { body: { name } });
+      expectStatus(renamed, 400, `rename ${what}`);
+    }
+    expect(await households(newcomer.id)).toEqual([]);
+    const url = `/households/${householdId}`;
+    expect((await client.send('GET', url)).body).toMatchObject({ name: 'Dom' });
+    expectStatus(await client.send('PATCH', url, { body: { name: '🏡' } }), 200, 'an emoji');
+  });
+
   it('[F2.2][D-4] creating and renaming are recorded in the audit log of the household', async () => {
     const api = getApi();
     const { id, client, householdId } = await api.founder('Tajna nazwa');

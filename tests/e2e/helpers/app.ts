@@ -199,3 +199,13 @@ export const timeIn = (page: Page, iso: string): Promise<string> =>
     const at = new Date(moment);
     return [at.getHours(), at.getMinutes()].map((part) => String(part).padStart(2, '0')).join(':');
   }, iso);
+
+/** The question before a sensitive action (A-4). */
+export const stepUp = (page: Page): Locator =>
+  page.getByRole('dialog', { name: 'Potwierdź tożsamość' });
+
+export async function confirmIdentity(page: Page, password: string, code = ''): Promise<void> {
+  await stepUp(page).getByLabel('Hasło').fill(password);
+  await stepUp(page).getByLabel('Kod').fill(code);
+  await stepUp(page).getByRole('button', { name: 'Potwierdź' }).click();
+}

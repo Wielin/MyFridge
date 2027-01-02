@@ -69,7 +69,11 @@ describe('[F2.2][B-1] authorization of every route', () => {
     await getApi().admin`update memberships set role = ${role} where user_id = ${id}`;
     a.otherId = id;
   };
-  const invitationToA = async (): Promise<string> => (await getApi().invite(a.admin)).token;
+  const invitationToA = async (): Promise<string> => {
+    const [admin] = admins;
+    if (admin === undefined) throw new Error('no admin of A');
+    return (await getApi().invite(admin)).token;
+  };
   /** An account that has just confirmed its identity again. */
   const steppedUp = async (): Promise<{ client: Client; body: Record<string, unknown> }> => {
     const account = await getApi().totpAccount();
@@ -182,6 +186,7 @@ describe('[F2.2][B-1] authorization of every route', () => {
     'POST /households/:householdId/invitations': {
       kind: 'household',
       role: 'admin',
+      stepUp: true,
       ids: { 'params.householdId': householdId },
       body: () => ({}),
     },
@@ -545,7 +550,8 @@ describe('[F2.2][B-1] authorization of every route', () => {
         // SPEC A-4: giving the role of admin, removing a member.
         'POST /households/:householdId/members/:userId/promote',
         'DELETE /households/:householdId/members/:userId',
-        // SPEC A-4: generating a reset code.
+        // SPEC A-4: inviting somebody, generating a reset code.
+        'POST /households/:householdId/invitations',
         'POST /households/:householdId/members/:userId/reset-code',
       ]),
     );

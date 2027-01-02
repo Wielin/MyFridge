@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Tx } from '../db/context.ts';
 import { users } from '../db/schema.ts';
 import { ApiError, unauthorized } from '../errors.ts';
-import { audit, sessionOf, type Services } from '../services.ts';
+import { audit, forgetOwnAttempts, sessionOf, type Services } from '../services.ts';
 import {
   deleteOtherSessions,
   isSteppedUp,
@@ -14,7 +14,7 @@ import {
   rotateSession,
   sessionCookie,
 } from '../sessions.ts';
-import { renewBackupCodes } from '../totp.ts';
+import { refuseLockedPhone, renewBackupCodes } from '../totp.ts';
 
 async function ownAccount(tx: Tx, userId: string): Promise<{ id: string; username: string }> {
   const [user] = await tx
@@ -64,9 +64,12 @@ export function totpRoutes(app: FastifyInstance, services: Services): void {
       const { userId } = session;
       // The same for a wrong password and a wrong code.
       const failed = (): ApiError => new ApiError(403, 'step_up_failed');
-      const { username } = await database.withUser(userId, (tx) => ownAccount(tx, userId));
-      // Limited like a login: a stolen session must not serve to guess the password.
-      if ((await passwordCheck.verify(username, password, request.ip)) === undefined) {
+      const account = await database.withUser(userId, async (tx) => {
+        await refuseLockedPhone(tx, userId, code);
+        return ownAccount(tx, userId);
+      });
+      const verified = await passwordCheck.verifyOwn(account, password, { thenCode: true });
+      if (verified === undefined) {
         await database.withUser(userId, (tx) =>
           audit(tx, 'auth.step_up_failed', { actorUserId: userId }),
         );
@@ -76,6 +79,7 @@ export function totpRoutes(app: FastifyInstance, services: Services): void {
       const raised = await database.withUser(userId, async (tx) => {
         await lockSession(tx, session);
         if (!(await totp.useCode(tx, userId, code, at))) return undefined;
+        await forgetOwnAttempts(tx);
         // New rights, new identifier (A-1): a copy of the cookie does not get them.
         const rotated = await rotateSession(tx, session, at, { steppedUpAt: at });
         if (rotated === undefined) throw unauthorized();
@@ -104,8 +108,7 @@ export function totpRoutes(app: FastifyInstance, services: Services): void {
       const { userId } = session;
       const account = await database.withUser(userId, (tx) => ownAccount(tx, userId));
       // Without it a stolen session could put TOTP on another phone and lock the owner out.
-      // Limited like a login, as in a step-up.
-      if ((await passwordCheck.verify(account.username, password, request.ip)) === undefined) {
+      if ((await passwordCheck.verifyOwn(account, password)) === undefined) {
         throw new ApiError(403, 'wrong_password');
       }
       const setup = await database.withUser(userId, async (tx) => {
@@ -181,6 +184,8 @@ export function totpRoutes(app: FastifyInstance, services: Services): void {
       const { userId } = session;
       const codes = await database.withUser(userId, async (tx) => {
         await lockSession(tx, session);
+        // Somebody may have come in with one of the old codes.
+        await deleteOtherSessions(tx, session);
         await audit(tx, 'auth.backup_codes_renewed', { actorUserId: userId });
         return renewBackupCodes(tx, userId);
       });

@@ -22,6 +22,8 @@ import {
   logoutButton,
   readQr,
   test,
+  confirmIdentity,
+  stepUp,
 } from './helpers/app.ts';
 
 const alert = 'alert';
@@ -37,13 +39,6 @@ async function openAccount(page: Page, link: string, title: string): Promise<voi
   await expectAccessible(page);
   await page.getByRole('link', { name: link }).click();
   await expect(heading(page, title)).toBeVisible();
-}
-
-async function confirmIdentity(page: Page, account: Account, code = ''): Promise<void> {
-  const dialog = page.getByRole('dialog', { name: 'Potwierdź tożsamość' });
-  await dialog.getByLabel('Hasło').fill(account.password);
-  await dialog.getByLabel('Kod').fill(code);
-  await dialog.getByRole('button', { name: 'Potwierdź' }).click();
 }
 
 /**
@@ -107,6 +102,30 @@ test('[F2.6][A-1] a new password signs the other devices out, not this one', asy
   expect(await loginStatus(await otherPhone(), { ...account, password: newPassword })).toBe(200);
 });
 
+test('[F10.1][A-4] with TOTP on, a new password needs a code too', async ({ page, otherPhone }) => {
+  const account = await createAccount('Ala z Lasu');
+  const { backupCodes } = await enableTotp(await signIn(account), account);
+  await logInWithCode(page, account, backupCodes[0]);
+  await openAccount(page, 'Zmień hasło', 'Zmiana hasła');
+  const newPassword = 'niebieski tramwaj wraca do zajezdni';
+  await page.getByLabel('Obecne hasło').fill(account.password);
+  await page.getByLabel('Nowe hasło', { exact: true }).fill(newPassword);
+  await button(page, 'Zmień hasło').click();
+  await expect(stepUp(page)).toBeVisible();
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await expect(stepUp(page)).toHaveCount(0);
+  expect(await loginStatus(await otherPhone(), account), 'giving up changes nothing').toBe(200);
+
+  // What was typed is still there.
+  await button(page, 'Zmień hasło').click();
+  await confirmIdentity(page, account.password, backupCodes[1]);
+  await expect(page.getByRole('status')).toHaveText(/Hasło zostało zmienione/);
+  await expect(stepUp(page)).toHaveCount(0);
+  expect(await loginStatus(await otherPhone(), account)).toBe(401);
+  expect(await loginStatus(await otherPhone(), { ...account, password: newPassword })).toBe(200);
+});
+
 test('[F2.6][A-3] a member can turn TOTP on of their own will', async ({ page }) => {
   const household = await createHousehold('Dom nad rzeką');
   const ola = await addMember(household, 'Ola');
@@ -123,6 +142,8 @@ test('[F2.6][A-3] a member can turn TOTP on of their own will', async ({ page })
   await expect(heading(page, 'Kody zapasowe')).toBeVisible();
   await button(page, 'Mam zapisane kody').click();
   await logoutButton(page).click();
+  // Until then the session lives, and the login screen would lead back into the application.
+  await expect(loginHeading(page)).toBeVisible();
   await logInWithCode(page, ola, phone.code(1));
   await expect(heading(page, 'Dom nad rzeką')).toBeVisible();
 });
@@ -138,7 +159,7 @@ test('[F2.6][A-3][A-4] moving TOTP to another phone needs a step-up and ends the
   await button(page, 'Dalej').click();
   await expect(page.getByRole('dialog', { name: 'Potwierdź tożsamość' })).toBeVisible();
   await expect(page.getByRole('img')).toHaveCount(0);
-  await confirmIdentity(page, account, backupCodes[1]);
+  await confirmIdentity(page, account.password, backupCodes[1]);
   const uri = new URL(
     await readQr(page.getByRole('img', { name: 'Kod QR dla aplikacji uwierzytelniającej' })),
   );
@@ -169,13 +190,14 @@ test('[F2.6][A-3][A-4] new backup codes replace the old ones after a step-up', a
   const { backupCodes } = await enableTotp(await signIn(account), account);
   await logInWithCode(page, account, backupCodes[0]);
   await openAccount(page, 'Nowe kody zapasowe', 'Nowe kody zapasowe');
+  await expect(page.getByText('Pozostałe urządzenia zostaną wylogowane.')).toBeVisible();
   await expectAccessible(page);
   await button(page, 'Utwórz nowe kody').click();
   await page.getByRole('dialog').getByRole('button', { name: 'Anuluj' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(heading(page, 'Nowe kody zapasowe')).toBeVisible();
   await button(page, 'Utwórz nowe kody').click();
-  await confirmIdentity(page, account, backupCodes[1]);
+  await confirmIdentity(page, account.password, backupCodes[1]);
   await expect(heading(page, 'Kody zapasowe')).toBeVisible();
   const codes = (await page.getByRole('listitem').allTextContents()).map((code) => code.trim());
   expect(new Set(codes).size).toBe(10);
@@ -238,7 +260,7 @@ test('[F2.6][A-4][A-7][A-11] the only admin confirms the identity and still cann
   await page.getByLabel('Hasło', { exact: true }).fill(admin.password);
   await button(page, 'Usuń konto').click();
   await page.getByRole('dialog').getByRole('button', { name: 'Usuń konto' }).click();
-  await confirmIdentity(page, admin, codes[1]);
+  await confirmIdentity(page, admin.password, codes[1]);
   await expect(page.getByRole(alert)).toHaveText(/jedyny administrator/);
   await expect(logoutButton(page)).toBeVisible();
   expect(await membersOf(household)).toEqual(['Ala: admin']);
@@ -268,7 +290,7 @@ test('[F2.6][A-4][A-7][A-11] an admin who is not the only one can leave and dele
   await page.getByLabel('Hasło', { exact: true }).fill(admin.password);
   await button(page, 'Usuń konto').click();
   await page.getByRole('dialog').getByRole('button', { name: 'Usuń konto' }).click();
-  await confirmIdentity(page, admin, codes[2]);
+  await confirmIdentity(page, admin.password, codes[2]);
   await expect(loginHeading(page)).toBeVisible();
   expect(await loginStatus(await otherPhone(), admin)).toBe(401);
 });

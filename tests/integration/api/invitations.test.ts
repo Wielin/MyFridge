@@ -45,9 +45,9 @@ describe('[F2.4][A-6] creating and revoking an invitation', () => {
   it('[F2.4][A-6] it is valid for 24 hours', async () => {
     const api = getApi();
     const founder = await api.founder();
-    const createdAt = api.clock.now().getTime();
     const { expiresAt } = await api.invite(founder);
-    expect(Date.parse(expiresAt)).toBe(createdAt + DAY);
+    // The clock moves before the invitation is made (the step-up), not after it.
+    expect(Date.parse(expiresAt)).toBe(api.clock.now().getTime() + DAY);
   });
 
   it('[F2.4][A-6] the admin sees the invitations that can still be used, without their tokens', async () => {
@@ -184,10 +184,12 @@ describe('[F2.4][A-6] joining with an invitation', () => {
     const api = getApi();
     const founder = await api.founder();
     const { id, client } = await api.account();
+    // All at the same moment.
+    await api.stepUp(founder);
     const [inTime, late, lateToo] = [
-      await api.invite(founder),
-      await api.invite(founder),
-      await api.invite(founder),
+      await api.inviteSteppedUp(founder),
+      await api.inviteSteppedUp(founder),
+      await api.inviteSteppedUp(founder),
     ];
     api.clock.advance(DAY - SECOND);
     expectStatus((await api.registerInvited(inTime.token)).reply, 201, '23:59:59');

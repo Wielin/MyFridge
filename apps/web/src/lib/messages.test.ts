@@ -44,6 +44,16 @@ describe('[F2.6][A-1] a refused password', () => {
   });
 });
 
+describe('[F10.1][A-3] a phone locked after many wrong codes', () => {
+  it('says what still works', () => {
+    const text = messageFor(new RequestError('totp_locked', 403));
+    expect(text).toContain('Użyj kodu zapasowego');
+    // One to sign in and one to confirm the change.
+    expect(text).toContain('kolejnym kodem zapasowym');
+    expect(text).toContain('zmień hasło');
+  });
+});
+
 describe('[F2.6][B-4] errors of the server on the screen', () => {
   it('never shows a code or a text it does not know', () => {
     for (const error of [

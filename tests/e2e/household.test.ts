@@ -15,6 +15,7 @@ import {
 } from './helpers/accounts.ts';
 import {
   changesSentBy,
+  confirmIdentity,
   expect,
   expectAccessible,
   fillLogin,
@@ -24,6 +25,7 @@ import {
   logoutButton,
   readQr,
   replaceClipboard,
+  stepUp,
   test,
 } from './helpers/app.ts';
 import { appOrigin } from './helpers/stack.ts';
@@ -120,6 +122,10 @@ test('[F2.6][A-1][A-3][A-5][A-6] from a founder code to a household of two peopl
   await page.getByRole('link', { name: 'Domownicy' }).click();
   await expect(heading(page, 'Domownicy')).toBeVisible();
   await button(page, 'Zaproś domownika').click();
+  // Whoever comes in stays, so the admin confirms who they are (A-4).
+  await expect(stepUp(page)).toBeVisible();
+  await expect(page.getByLabel('Link zaproszenia')).toHaveCount(0);
+  await confirmIdentity(page, ala.password, codes[1]);
   const qr = page.getByRole('img', { name: 'Kod QR zaproszenia' });
   await expect(qr).toBeVisible();
   await expectAccessible(page);
@@ -275,6 +281,7 @@ test('[F2.6][A-6] an invitation can be copied and withdrawn', async ({ page, oth
   await page.goto('/members');
   await expect(page.getByText('Nie ma otwartych zaproszeń.')).toBeVisible();
   await button(page, 'Zaproś domownika').click();
+  await confirmIdentity(page, household.admin.password, household.codes[1]);
   const link = await page.getByLabel('Link zaproszenia').inputValue();
 
   const copied = await replaceClipboard(page);
@@ -310,6 +317,7 @@ test('[F2.6][A-6] withdrawing the invitation on the screen takes its link away t
   await logInWithCode(page, household.admin, household.codes[0]);
   await page.goto('/members');
   await button(page, 'Zaproś domownika').click();
+  await confirmIdentity(page, household.admin.password, household.codes[1]);
   await expect(page.getByLabel('Link zaproszenia')).toBeVisible();
   await button(page, 'Odwołaj').click();
   await expect(page.getByText('Nie ma otwartych zaproszeń.')).toBeVisible();

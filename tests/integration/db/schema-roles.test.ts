@@ -311,6 +311,7 @@ describe('[F1.1][B-2] database roles', () => {
       totp_credentials: [
         'blocked_until',
         'failures',
+        'failures_in_a_row',
         'last_failure_at',
         'last_used_step',
         'pending_secret',

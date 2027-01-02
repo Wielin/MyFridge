@@ -33,7 +33,8 @@ resecie ani jak potwierdza się usunięcie konta.
    w jednej transakcji, więc bez wpisu nie ma kodu.
 7. **Dwa wąskie konteksty bazy:** `withPasswordReset` (kod razem z loginem, potem prawa tego konta) i
    `withAdminReset` (tylko CLI). Oba trzymają blokadę gospodarstwa; kolejność blokad jest jak w ADR 0009.
-8. **Limit prób** jest wspólny z logowaniem: jeden licznik na konto i jeden na adres (ADR 0007).
+8. **Limit prób** kodu jest wspólny z logowaniem: jeden licznik na konto i jeden na adres (ADR 0007). Hasło
+   przy usunięciu konta liczy się w osobnym liczniku sesji.
    Nieznany login, zły, cudzy, zużyty, zastąpiony i wygasły kod dają tę samą odpowiedź
    `403 invalid_reset_code`, przed liczeniem hasha nowego hasła.
 9. **Usunięcie konta** (`DELETE /account`) wymaga hasła, z limitem jak przy logowaniu, a na koncie z TOTP

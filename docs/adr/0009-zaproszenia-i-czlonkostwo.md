@@ -63,7 +63,8 @@ mieć admina (A-7), także gdy dwóch adminów działa w tej samej chwili.
 - Kto ma ważne zaproszenie, może przy rejestracji sprawdzić, czy dany login istnieje w całej
   instancji (`409 username_taken`). Wynika to z wyboru loginu przez użytkownika; ograniczają to limit
   żądań i 24 h ważności zaproszenia. Ryzyko zaakceptowane (ZN6).
-- Utworzenie zaproszenia nie wymaga step-up (A-4 go nie wymienia), więc przejęta sesja admina
-  wystarcza, by zaprosić domownika. Widać to w audycie i na liście członków.
+- Utworzenie zaproszenia wymaga step-up (bramka bezpieczeństwa 1, ustalenie U7, decyzja właściciela z
+  2027-01-01): inaczej przejęta sesja admina wystarczała, by wprowadzić osobę, która zostaje. Odwołanie
+  zaproszenia go nie wymaga, bo tylko odbiera dostęp.
 - Osoba usunięta zachowuje konto i może dołączyć tylko z nowym zaproszeniem.
 - Reverse proxy musi przekazywać oryginalny nagłówek `Host`, inaczej każda strona da 421.

@@ -14,7 +14,8 @@
 //   GET   /session                      200 {user: {id, username, displayName},
 //                                            household: {id, name, role} | null, totpEnabled,
 //                                            expiresAt} | 401
-//   POST  /password {currentPassword, newPassword}   204 | 400 | 403 wrong_password
+//   POST  /password {currentPassword, newPassword}   204 | 400 | 403 wrong_password | 429
+//           With TOTP on it is sensitive too: 403 step_up_required.
 //   POST  /households {name, founderCode?}           201 {id, name, role}
 //           403 founder_code_required (no right from registration and no code)
 //           403 invalid_founder_code | 409 already_in_household
@@ -32,7 +33,9 @@
 //           Opens the sensitive actions (A-4) for 5 minutes, in this session only.
 //   POST  /totp/replace {}              200 {secret, uri}    sensitive
 //   POST  /totp/backup-codes {}         200 {backupCodes}    sensitive
-//   POST  /households/:householdId/invitations {}    201 {id, url, expiresAt}    admin
+//           The other sessions of the account end: somebody may have come in with an old code.
+//   POST  /households/:householdId/invitations {}    201 {id, url, expiresAt}
+//           admin, sensitive.
 //           url is `<APP_ORIGIN>/<page>#<token>`: what follows # never reaches a server. This
 //           answer is the only place where the token appears. Valid for 24 hours, once.
 //   GET   /households/:householdId/invitations       200 {invitations: [{id, expiresAt}]}
@@ -68,7 +71,7 @@
 //   DELETE /account {password}          204 + the cookie is cleared | 403 wrong_password
 //           With TOTP on it is sensitive too: 403 step_up_required.
 //           409 last_admin | 409 household_changed (created at the same moment; try again)
-//           429 (one counter with the login)
+//           429
 //   CLI: `cli reset-admin <username>` prints a code for /password/reset, and only the code, to
 //           stdout. Only for an admin of a household. Using this code also turns TOTP off and
 //           deletes the backup codes, so the admin sets TOTP up again (A-10).
@@ -81,6 +84,12 @@
 //   /totp/setup and /totp/confirm.
 //   `code` is always a TOTP code or, except in /totp/confirm, a backup code. Wrong codes have one
 //   counter per account, wherever they are typed, with the limits of A-2.
+//   After 100 wrong codes in a row 403 totp_locked answers every code from the phone, also in
+//   /step-up before the password is checked. Backup codes still work. A new password, by
+//   /password or /password/reset, or a new phone unlocks it.
+//   Checks of the password in a session (/password, /step-up, /totp/setup, DELETE /account) have
+//   one counter per account with the limits of A-2, apart from the counters of the account and
+//   the address at /login and /password/reset, which anybody can fill.
 //   Registry: a sensitive route has `stepUp: true` in its access, a route for a session that
 //   waits for a code `pendingTotp: true`.
 //   A rejected password: 400 {error: 'weak_password', reason}, reason: too_short | too_long |
@@ -453,8 +462,14 @@ export class ApiHarness {
     return { ...account, householdId };
   }
 
-  /** An invitation created by an admin through the API. */
-  async invite({ client, householdId }: HouseholdAccount): Promise<Invitation> {
+  /** An invitation created by an admin through the API; includes the step-up. */
+  async invite(admin: HouseholdAccount & Totp): Promise<Invitation> {
+    await this.stepUp(admin);
+    return this.inviteSteppedUp(admin);
+  }
+
+  /** The same right after a step-up; does not move the clock. */
+  async inviteSteppedUp({ client, householdId }: HouseholdAccount): Promise<Invitation> {
     const reply = await client.send('POST', `/households/${householdId}/invitations`, { body: {} });
     expectStatus(reply, 201, 'create an invitation');
     const invitation = reply.body as Omit<Invitation, 'token'>;

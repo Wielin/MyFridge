@@ -32,10 +32,17 @@ PLAN nie podaje liczb: czasu ważności step-up, limitu prób kodu ani długośc
    kod QR, nie dokończy wymiany samą skradzioną sesją.
 5. **Kody zapasowe:** 10 kodów po 120 bitów, w bazie SHA-256. Przy tej losowości ASVS 6.5.2 nie wymaga
    wolnego hasha. Użycie usuwa wiersz, więc z dwóch równoległych użyć udaje się jedno. Kod zapasowy działa
-   też w step-up, bo bez tego osoba bez telefonu nie ustawiłaby nowego.
+   też w step-up, bo bez tego osoba bez telefonu nie ustawiłaby nowego. Utworzenie nowych kodów kończy
+   pozostałe sesje konta, bo ktoś mógł wejść jednym ze starych (bramka bezpieczeństwa 1, ustalenie U1).
 6. **Limit prób kodu** jest jak dla haseł (ADR 0007, pkt 5), w bazie, jeden na konto: wspólny dla TOTP i
    kodów zapasowych, przy logowaniu, step-up i potwierdzaniu telefonu. Ponowne podanie hasła go nie zeruje. Sprawdzenie, licznik i
    zużycie kodu dzieją się w jednej transakcji z blokadą wiersza.
+   **Blokada telefonu po 100 błędnych kodach z rzędu** (NIST SP 800-63B-4; bramka 1, ustalenie U8, decyzja
+   właściciela z 2027-01-01): licznika `failures_in_a_row` nie zeruje upływ czasu, tylko dobry kod. Po
+   blokadzie kody z telefonu dają `403 totp_locked`, a kody zapasowe działają dalej, bo nie da się ich zgadnąć.
+   Telefon odblokowuje nowe hasło (zmiana lub reset), bo zgadujący je znał, albo ustawienie nowego telefonu. Sam kod zapasowy go
+   nie odblokowuje. Step-up sprawdza blokadę przed hasłem, a licznik haseł
+   zeruje dopiero po dobrym kodzie, żeby odpowiedzi nie zdradzały, czy hasło było dobre.
 7. **Włączenie TOTP i zmiana telefonu** kończą pozostałe sesje konta: tamte powstały po samym haśle albo
    na zgubionym telefonie. **Jedna blokada na konto:** każda transakcja, która zmienia prawa sesji albo
    działa na ich podstawie (`lockSession`), oraz logowanie i zmiana hasła blokują wiersz
@@ -63,13 +70,18 @@ PLAN nie podaje liczb: czasu ważności step-up, limitu prób kodu ani długośc
   zapasowe. Kto ich nie ma, potrzebuje awaryjnego CLI (F2.5).
 - Kto zna hasło i login, może złymi kodami blokować drugi krok logowania, najwyżej na 15 minut na raz
   (przyjęte, jak w ADR 0007).
-- Kto zna hasło i cierpliwie zgaduje kody, ma około 450 prób na dobę, bo licznik zeruje się po 15
-  minutach ciszy. Trafia 3 z miliona kodów, więc przez rok ma około 40% szans. Każda porażka jest w
-  audycie (`auth.totp_failed`), a ryzyko kończy zmiana hasła.
+- Kto zna hasło, ma najwyżej 100 prób z rzędu (ok. 0,03% szans), ale każdy dobry kod właściciela zaczyna
+  liczenie od nowa. Częste używanie kodów zwiększa więc łączną szansę zgadującego. Może on też celowo zablokować telefon, co zajmuje
+  mu ok. 5 godzin. Właściciel potrzebuje wtedy dwóch kodów zapasowych (do wejścia i do step-up przy zmianie
+  hasła), kodu resetu od admina albo CLI. Porażki i blokada są w audycie (`auth.totp_failed`,
+  `auth.totp_locked`).
+- Licznik błędnych kodów jest wspólny dla logowania i step-up. Kto zna login i hasło, może więc złymi kodami
+  wstrzymywać także step-up w otwartej sesji właściciela, a z nim zmianę hasła (ustalenie U9).
 - Każde żądanie poza trasami konfiguracji czyta rolę i stan TOTP z bazy. Przy tej skali koszt jest
   pomijalny, a zmiana roli działa od razu.
 - Kto zna hasło do konta bez TOTP, może je włączyć na swoim telefonie i odciąć właściciela. Dla admina
-  okno kończy się wraz z obowiązkową konfiguracją; domownik zamyka je, włączając TOTP.
-- Zmiana hasła wymaga obecnego hasła, ale nie kodu, także na koncie z TOTP (SPEC A-4 jej nie wymienia).
-  Kto ma skradzioną sesję i hasło, może więc odciąć właściciela od konta; drugiego składnika nie zmieni.
+  okno kończy się wraz z obowiązkową konfiguracją; domownik zamyka je, włączając TOTP. Ryzyko zaakceptowane
+  przez właściciela 2027-01-01 (ustalenie U5), tak samo jak okno ±1 krok (U4).
+- Zmiana hasła na koncie z TOTP wymaga obecnego hasła i step-up (bramka 1, ustalenie U3, decyzja właściciela
+  z 2027-01-01). Regułę sprawdza sama trasa, nie rejestr, bo konto bez TOTP nie może wykonać step-up.
 - API nie ma trasy wyłączającej TOTP; domownik, który je włączył, może tylko zmienić telefon.

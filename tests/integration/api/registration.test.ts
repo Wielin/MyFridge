@@ -208,6 +208,35 @@ describe('[F2.1][A-1] registration with a founder code', () => {
     for (const displayName of ['', 'x'.repeat(101), 'Ala\u0000', 'Ala\nKot', 'Ala\u202e'])
       await refused({ displayName }, 400);
   });
+
+  it('[F10.1][A-1] a display name that nobody can see is refused, one with an emoji is not', async () => {
+    const invisible = [
+      // Zero width, joiners, marks of direction, soft hyphen, variation selector, fillers.
+      ...[
+        '\u200b',
+        '\u2060\u200d',
+        '\u200e',
+        '\u00ad',
+        '\ufe0f',
+        '\u034f',
+        '\u115f',
+        '\u3164',
+        '\uffa0',
+      ],
+      // Letters and symbols whose shape is empty: Braille, Khitan, a note head, two hieroglyphs.
+      ...['\u2800', '\u{16fe4}', '\u{1d159}', '\u{13441}', '\u{13442}'],
+      // An accent without a letter, and several of them with spaces.
+      ...['\u0301', '\u200b \u200b'],
+    ];
+    for (const displayName of invisible) await refused({ displayName }, 400);
+    const api = getApi();
+    for (const displayName of ['👩‍🌾', 'Ola 👨‍👩‍👧', 'Żółć', '?']) {
+      const { body } = await api.registration({ displayName });
+      const reply = await api.client().send('POST', '/register', { body });
+      expectStatus(reply, 201, displayName);
+      expect(reply.body).toMatchObject({ user: { displayName } });
+    }
+  });
 });
 
 describe('[F2.1][A-1] password rules (D23)', () => {

@@ -310,7 +310,7 @@ describe('[F2.5][A-11] deleting the own account', () => {
     expect(replies[0]?.body).toEqual({ error: 'wrong_password' });
     const correct = await deleteAccount(client.copy());
     expectStatus(correct, 429, 'the right password during the block');
-    expectStatus(await api.client().login(username), 429, 'one counter with the login');
+    expectStatus(await api.client().login(username), 200, 'the login has a counter of its own');
     expect(await api.countUsers(username)).toBe(1);
     api.clock.advance(secondsToWait(correct) * SECOND + SECOND);
     expectStatus(await deleteAccount(client), 204, 'after the block');

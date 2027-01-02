@@ -109,12 +109,13 @@ export interface Household {
   codes: string[];
 }
 
-/** A household whose admin has TOTP on. */
+/** A household whose admin has TOTP on and has just stepped up, so that `invite` works. */
 export async function createHousehold(name: string, adminName = 'Ala'): Promise<Household> {
   const admin = await createAccount(adminName);
   const client = await signIn(admin);
   const { id } = (await client.post('/households', { name })) as { id: string };
-  const { backupCodes } = await enableTotp(client, admin);
+  const { phone, backupCodes } = await enableTotp(client, admin);
+  await client.post('/step-up', { password: admin.password, code: phone.code(1) });
   return { id, admin, client, codes: backupCodes };
 }
 

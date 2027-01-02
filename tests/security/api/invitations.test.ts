@@ -7,6 +7,7 @@ import {
   Client,
   DAY,
   expectStatus,
+  MINUTE,
   PASSWORD,
   SECOND,
   uniqueUsername,
@@ -127,9 +128,32 @@ describe('[F2.4][A-6] tokens of invitations', () => {
     expectStatus(reply, 403, 'the hash as a token');
   });
 
+  it('[F10.1][A-6] a stolen session of an admin invites nobody, but can withdraw', async () => {
+    const api = getApi();
+    const founder = await api.founder();
+    const url = `/households/${founder.householdId}/invitations`;
+    const create = (): Promise<Reply> => founder.client.send('POST', url, { body: {} });
+    const open = async (): Promise<number> =>
+      (await api.admin`select from invitations where household_id = ${founder.householdId}`).length;
+    const refused = await create();
+    expectStatus(refused, 403, 'without a step-up');
+    expect(refused.body).toEqual({ error: 'step_up_required' });
+    expect(await open()).toBe(0);
+
+    const { id } = await api.invite(founder);
+    api.clock.advance(5 * MINUTE + SECOND);
+    expectStatus(await create(), 403, 'an old step-up');
+    expect(await open()).toBe(1);
+    // Taking access away needs no more than before.
+    const revoked = await founder.client.send('DELETE', `${url}/${id}`, { body: {} });
+    expectStatus(revoked, 204, 'withdraw');
+  });
+
   it('[F2.4][A-6] the link never takes the address from the request (ZN3)', async () => {
     const api = getApi();
-    const { client, householdId } = await api.founder();
+    const founder = await api.founder();
+    await api.stepUp(founder);
+    const { client, householdId } = founder;
     for (const headers of [
       { host: 'evil.example' },
       { 'x-forwarded-host': 'evil.example' },
@@ -152,7 +176,7 @@ describe('[F2.4][A-6] tokens of invitations', () => {
     const founder = await api.founder();
     const browser = new Client(app);
     browser.cookie = founder.client.cookie;
-    const logged: HouseholdAccount = { ...founder, client: browser };
+    const logged = { ...founder, client: browser };
     const { token } = await api.invite(logged);
     const body = { token, username: `gosc${randomBytes(4).toString('hex')}`, displayName: 'Ola' };
     const register = (password: string): Promise<Reply> =>
@@ -311,6 +335,7 @@ describe('[F2.4][A-6] simultaneous uses', () => {
       ['revoke', 'DELETE', `${url}/${kept.id}`],
     ] as const) {
       const client = await api.signIn(founder);
+      await api.stepUp({ ...founder, client });
       let pending: Promise<Reply> | undefined;
       await holdingLocks(api.admin, async (tx, waiting) => {
         // The rows both requests need, whether or not they look at the session again.

@@ -22,6 +22,11 @@ sesje muszą dać się sprawdzić na sterowanym zegarze.
    korzysta kod (sesja, rola) i test IDOR. Trasa bez wpisu odpowiada błędem 500 i oblewa test.
 3. **Sesja:** losowy token 256 bitów w ciasteczku `__Host-session`, w bazie jego SHA-256. Wygasa po 7
    dniach bezczynności i najpóźniej 30 dni od zalogowania. Nowy identyfikator po logowaniu, po utworzeniu gospodarstwa i po zmianie hasła; dwa ostatnie nie przedłużają 30 dni.
+   To odstępstwo od NIST SP 800-63B-4, który dla kont z drugim składnikiem zaleca 24 h i 1 h bezczynności
+   (30 dni to zalecenie dla kont z samym hasłem). Aplikacja służy domownikom na ich własnych telefonach, po
+   kilka razy dziennie, a codzienne logowanie skłaniałoby do słabszych haseł. Ryzyko ograniczają: step-up
+   ważny 5 minut przed akcjami wrażliwymi (ADR 0008), ciasteczko niedostępne dla skryptów oraz kończenie
+   innych sesji przy zmianie hasła, telefonu i kodów zapasowych.
 4. **Hasła:** Argon2id (19 MiB, 2 przebiegi, OWASP), najwyżej 4 obliczenia naraz, reszta czeka. Hasło
    jest sprowadzane do postaci NFC, żeby „ż” z różnych klawiatur było tym samym znakiem.
 5. **Limit prób:** próba liczy się jako nieudana przed sprawdzeniem hasła i jest cofana, gdy hasło
@@ -31,6 +36,11 @@ sesje muszą dać się sprawdzić na sterowanym zegarze.
 6. **Liczniki:** per konto w bazie (przetrwają restart, także dla nieistniejących loginów), per adres
    i limit żądań (300 na minutę) w pamięci procesu, bo działa jeden proces API, a baza nie
    przechowuje adresów.
+   **Osobny licznik w sesji** (bramka bezpieczeństwa 1, ustalenie U6, decyzja właściciela z 2027-01-01):
+   zmiana hasła, step-up, włączenie TOTP i usunięcie konta liczą próby pod kluczem `session:<id konta>`, z tymi
+   samymi limitami i bez licznika adresu. Liczniki logowania może zapełnić każdy, kto zna login, więc wspólny
+   pozwalał domownikowi trwale odebrać adminowi step-up, a z nim usunięcie tego domownika. Polityka RLS
+   dopuszcza do licznika sesji tylko kontekst tego konta.
 7. **Zależności:** `@node-rs/argon2` i `zod`. Ciasteczka i limity to kilkadziesiąt linii własnego kodu.
 
 ## Rozważone alternatywy
@@ -49,8 +59,9 @@ sesje muszą dać się sprawdzić na sterowanym zegarze.
   literówka nie kosztowała nowego kodu). Przyjęte: kod dostaje od właściciela serwera zaufana osoba i
   działa on najwyżej 24 h.
 - Restart API zeruje liczniki adresów, ale nie kont.
-- Kto zna login, może go blokować, najwyżej na 15 minut na raz (przyjęte, przy dostępie przez
-  Tailscale lub LAN).
-- Zmiana hasła podlega tym samym limitom co logowanie, więc skradziona sesja nie służy do zgadywania
-  hasła.
+- Kto zna sam login, może blokować nowe logowanie i reset hasła, za każdym razem najwyżej na 15 minut, ale automat
+  odnowi blokadę bez końca (ustalenie U10). Otwartej sesji to nie dotyka. Kto nie ma otwartej sesji, wejdzie
+  dopiero po odcięciu napastnika na reverse proxy lub zaporze; dostęp tylko przez Tailscale lub LAN ogranicza, kto może to zrobić.
+- Hasło w sesji ma te same limity co logowanie, więc skradziona sesja nie służy do zgadywania hasła. Kto
+  ma skradzioną sesję, zyskuje najwyżej drugie tyle prób i może nimi blokować akcje wrażliwe właściciela.
 - Drugi proces API wymagałby przeniesienia liczników z pamięci.

@@ -1277,6 +1277,59 @@ describe('[F2.1][B-2] registration, the right to create a household and login co
   });
 });
 
+describe('[F10.1][B-2] counters of signed-in people', () => {
+  const getDb = useTestDatabase((created) => migrate(created.owner));
+
+  it('[F10.1][B-2] each belongs to one account: no other user, login or session reaches it', async () => {
+    const db = getDb();
+    const app = createDatabase(db.app);
+    const { a, b } = await twoHouseholds(db.admin);
+    const keyOf = (userId: string): Buffer =>
+      createHash('sha256').update(`session:${userId}`).digest();
+    const counter = (userId: string) => ({
+      keyHash: keyOf(userId),
+      failures: 4,
+      lastFailureAt: new Date(),
+    });
+    const stored = async (): Promise<string[]> =>
+      (
+        await db.admin<{ line: string }[]>`
+          select encode(key_hash, 'hex') || '=' || failures as line from login_attempts`
+      )
+        .map(({ line }) => line)
+        .sort();
+    const own = keyOf(a.member.id).toString('hex');
+    await app.withUser(a.member.id, (tx) => tx.insert(loginAttempts).values(counter(a.member.id)));
+    const before = await stored();
+    expect(before).toContain(`${own}=4`);
+
+    const others: Record<string, <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>> = {
+      'the admin of the household': (fn) => app.withHousehold(a.household.id, a.admin.id, fn),
+      'somebody else': (fn) => app.withUser(b.member.id, fn),
+      'the session': (fn) => app.withSession(a.sessions.member.tokenHash, fn),
+      // Or anybody who knows the login could fill or clear it.
+      'the login': (fn) => app.withLogin(a.member.username, fn),
+    };
+    for (const [who, run] of Object.entries(others)) {
+      const seen = await run((tx) => tx.select().from(loginAttempts));
+      expect(
+        seen.map(({ keyHash }) => keyHash.toString('hex')),
+        who,
+      ).not.toContain(own);
+      const forged = await errorOf(
+        run((tx) => tx.insert(loginAttempts).values(counter(b.admin.id))),
+      );
+      expect(forged, who).toMatch(/row-level security/);
+      // Without WHERE only the UPDATE and DELETE policies apply.
+      await run((tx) => tx.update(loginAttempts).set({ failures: 0 }));
+      await run((tx) => tx.delete(loginAttempts));
+      expect(await stored(), who).toContain(`${own}=4`);
+    }
+    await app.withUser(a.member.id, (tx) => tx.delete(loginAttempts));
+    expect((await stored()).filter((line) => line.startsWith(own))).toEqual([]);
+  });
+});
+
 describe('[F2.3][D21] TOTP and backup codes belong to the account holder alone', () => {
   const getDb = useTestDatabase((created) => migrate(created.owner));
   let db: TestDatabase;

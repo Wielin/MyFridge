@@ -17,6 +17,8 @@ const MESSAGES: Readonly<Record<string, string>> = {
   invalid_reset_code: 'Nieprawidłowy login lub kod, albo kod wygasł. Kod jest ważny 15 minut.',
   wrong_password: 'Nieprawidłowe hasło.',
   step_up_failed: 'Nieprawidłowe hasło lub kod. Użyty kod nie zadziała drugi raz.',
+  totp_locked:
+    'Kody z telefonu są zablokowane po 100 błędnych próbach. Użyj kodu zapasowego, a potem zmień hasło i potwierdź to kolejnym kodem zapasowym. Bez nich poproś administratora o kod resetu hasła.',
   last_admin: 'To jedyny administrator gospodarstwa. Najpierw nadaj tę rolę innej osobie.',
   household_changed: 'Twoje gospodarstwo właśnie się zmieniło. Odśwież stronę i spróbuj ponownie.',
   totp_already_set: 'Drugi składnik jest już włączony. Odśwież stronę.',

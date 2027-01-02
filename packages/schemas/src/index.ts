@@ -11,15 +11,21 @@ const username = z
   .toLowerCase()
   .regex(/^[a-z0-9][a-z0-9._-]{2,31}$/);
 /**
- * One line of text that people see. No control characters (PostgreSQL refuses U+0000) and no
- * direction overrides, which can make one name look like another.
+ * One line of text that people see. No control characters (PostgreSQL refuses U+0000), no
+ * direction overrides, which can make one name look like another, and at least one character with
+ * a shape: a name made of zero-width characters would be an empty place on the screen.
  */
 const label = z
   .string()
   .trim()
   .min(1)
   .max(100)
-  .regex(/^[^\p{Cc}\u202a-\u202e\u2066-\u2069]*$/u);
+  .regex(/^[^\p{Cc}\u202a-\u202e\u2066-\u2069]*$/u)
+  // A letter, digit, punctuation mark or symbol that is drawn. Named are the ones with an empty
+  // shape that Unicode does not count as ignorable: Braille, a note head, hieroglyphs.
+  .regex(
+    /(?![\p{Default_Ignorable_Code_Point}\u2800\u{1d159}\u{13441}\u{13442}])[\p{L}\p{N}\p{P}\p{S}]/u,
+  );
 /** Longer than any accepted password; the rules themselves are checked on the server (D23). */
 const password = z.string().min(1).max(1024);
 const founderCode = z.string().min(1).max(128);

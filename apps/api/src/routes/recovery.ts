@@ -17,7 +17,7 @@ import { checkNewPassword, normalizePassword } from '../password.ts';
 import { resetCodeHash } from '../reset-codes.ts';
 import { audit, sessionOf, type Services } from '../services.ts';
 import { clearedSessionCookie, isSteppedUp, lockSession } from '../sessions.ts';
-import { isTotpEnabled, turnTotpOff } from '../totp.ts';
+import { forgetWrongCodes, isTotpEnabled, turnTotpOff } from '../totp.ts';
 
 export function recoveryRoutes(app: FastifyInstance, services: Services): void {
   const { database, now, passwords, passwordCheck } = services;
@@ -65,6 +65,7 @@ export function recoveryRoutes(app: FastifyInstance, services: Services): void {
           .set({ passwordHash, updatedAt: now() })
           .where(eq(userCredentials.userId, userId));
         if (clearsTotp) await turnTotpOff(tx, userId);
+        else await forgetWrongCodes(tx, userId);
         await tx.delete(sessions).where(eq(sessions.userId, userId));
         await audit(tx, 'auth.password_reset', { actorUserId: userId });
       });
@@ -93,8 +94,10 @@ export function recoveryRoutes(app: FastifyInstance, services: Services): void {
       if (user.hasTotp && !isSteppedUp(session, now())) {
         throw new ApiError(403, 'step_up_required');
       }
-      // Limited like a login: a stolen session must not serve to guess the password.
-      const account = await passwordCheck.verify(user.username, password, request.ip);
+      const account = await passwordCheck.verifyOwn(
+        { id: userId, username: user.username },
+        password,
+      );
       if (account === undefined) throw new ApiError(403, 'wrong_password');
 
       const remove = async (tx: Tx, member?: Member): Promise<void> => {
@@ -118,6 +121,7 @@ export function recoveryRoutes(app: FastifyInstance, services: Services): void {
       };
       if (user.householdId === null) await database.withUser(userId, (tx) => remove(tx));
       else await database.withHousehold(user.householdId, userId, remove, { exclusive: true });
+      await passwordCheck.forgetLogin(user.username);
       return reply.code(204).header('set-cookie', clearedSessionCookie).send();
     },
   );

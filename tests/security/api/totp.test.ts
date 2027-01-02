@@ -7,6 +7,7 @@ import {
   COOKIE,
   expectStatus,
   MINUTE,
+  NEW_PASSWORD,
   PASSWORD,
   SECOND,
   secondsToWait,
@@ -400,7 +401,7 @@ describe('[F2.3][A-3] guessing codes', () => {
     expect(answers).toEqual([403, 403, 403, 403, 403, 429]);
   });
 
-  it('[F2.3][A-2] nor does the first setup, and it counts together with the login', async () => {
+  it('[F2.3][A-2] nor does the first setup', async () => {
     const api = getApi();
     const { username, client } = await api.account();
     const setup = async (password: string): Promise<number> =>
@@ -409,7 +410,7 @@ describe('[F2.3][A-3] guessing codes', () => {
     for (let i = 0; i < 6; i += 1) answers.push(await setup(WRONG_PASSWORD));
     expect(answers).toEqual([403, 403, 403, 403, 403, 429]);
     expect(await setup(PASSWORD), 'the right password during the block').toBe(429);
-    expectStatus(await api.client().login(username), 429, 'the login');
+    expectStatus(await api.client().login(username), 200, 'the login has a counter of its own');
   });
 
   it('[F2.3][A-3] another account is not affected', async () => {
@@ -419,6 +420,144 @@ describe('[F2.3][A-3] guessing codes', () => {
     expect(await guess(client, wrong(blocked, 6))).toEqual(BLOCKED_AFTER_5);
     const login = await giveCode(await api.passwordOnly(other.username), other.phone.fresh());
     expectStatus(login, 200, 'another account');
+  });
+});
+
+describe('[F10.1][A-3] a hundred wrong codes in a row', () => {
+  const getApi = useApi();
+
+  /** Patiently, as somebody who has the password would: never more than 4 before a pause. */
+  const fail = async (account: TotpAccount, times: number): Promise<void> => {
+    const api = getApi();
+    for (let done = 0; done < times;) {
+      api.clock.advance(16 * MINUTE);
+      const client = await api.passwordOnly(account.username);
+      for (let i = 0; i < 4 && done < times; i += 1, done += 1) {
+        const reply = await giveCode(client.copy(), account.phone.wrong());
+        expectStatus(reply, 401, `wrong code ${String(done + 1)}`);
+        expect(reply.body).toEqual({ error: 'invalid_code' });
+      }
+    }
+    api.clock.advance(16 * MINUTE);
+  };
+  const LOCKED = { error: 'totp_locked' };
+  const login = async (account: TotpAccount, code: string, password = PASSWORD): Promise<Reply> => {
+    const client = getApi().client();
+    expectStatus(await client.login(account.username, password), 200, 'the password');
+    return giveCode(client, code);
+  };
+  const expectLocked = async (account: TotpAccount, when: string): Promise<void> => {
+    const reply = await login(account, account.phone.fresh());
+    expectStatus(reply, 403, when);
+    expect(reply.body, when).toEqual(LOCKED);
+    expect(reply.setCookie, when).toEqual([]);
+  };
+
+  it('[F10.1][A-3] after 99 the phone works and the count starts again, after 100 it is locked', async () => {
+    const api = getApi();
+    const account = await api.totpAccount();
+    await fail(account, 99);
+    expectStatus(await login(account, account.phone.fresh()), 200, 'after 99');
+    await fail(account, 99);
+    expectStatus(await login(account, account.phone.fresh()), 200, 'after 99 more');
+    await fail(account, 100);
+    await expectLocked(account, 'after 100');
+    api.clock.advance(3 * 24 * 60 * MINUTE);
+    await expectLocked(account, 'three days later');
+    // Well-formed, only not of this account: it goes on counting, but the phone is locked already.
+    const foreign = (await api.totpAccount()).backupCodes[0] ?? '';
+    expectStatus(await login(account, foreign), 401, 'a wrong backup code');
+    const events = await api.admin`
+      select from audit_events
+      where actor_user_id = ${account.id} and event_type = 'auth.totp_locked'`;
+    expect(events, 'recorded once (D-4)').toHaveLength(1);
+  });
+
+  it('[F10.1][A-4] nor does the limit tell it: a right password with a wrong code clears nothing', async () => {
+    const api = getApi();
+    for (const middle of [PASSWORD, WRONG_PASSWORD]) {
+      const { client, phone } = await api.totpAccount();
+      const answers: number[] = [];
+      for (const password of [
+        ...Array.from({ length: 4 }, () => WRONG_PASSWORD),
+        middle,
+        WRONG_PASSWORD,
+      ]) {
+        answers.push((await stepUp(client.copy(), password, phone.wrong())).status);
+      }
+      expect(answers).toEqual([403, 403, 403, 403, 403, 429]);
+    }
+  });
+
+  it('[F10.1][A-4] a locked step-up does not tell whether the password was right', async () => {
+    const api = getApi();
+    const account = await api.totpAccount();
+    await fail(account, 97);
+    // Wrong codes count together, wherever they are typed.
+    for (let i = 0; i < 3; i += 1) {
+      const reply = await stepUp(account.client, PASSWORD, account.phone.wrong());
+      expect(reply.body).toEqual({ error: 'step_up_failed' });
+    }
+    for (const password of [PASSWORD, WRONG_PASSWORD]) {
+      const reply = await stepUp(account.client, password, account.phone.fresh());
+      expectStatus(reply, 403, 'step-up');
+      expect(reply.body).toEqual(LOCKED);
+    }
+    expectStatus(await sensitive(account.client), 403, 'the action');
+  });
+
+  it('[F10.1][A-3] backup codes still work, and changing the password with one unlocks the phone', async () => {
+    const api = getApi();
+    const account = await api.totpAccount();
+    const [first = '', second = ''] = account.backupCodes;
+    await fail(account, 100);
+    const client = await api.passwordOnly(account.username);
+    expectStatus(await giveCode(client, first), 200, 'a backup code at the login');
+    // Whoever guesses still has the password.
+    await expectLocked(account, 'after a backup code');
+    expectStatus(await stepUp(client, PASSWORD, second), 204, 'a backup code in a step-up');
+    await expectLocked(account, 'after the step-up');
+    const body = { currentPassword: PASSWORD, newPassword: NEW_PASSWORD };
+    expectStatus(await client.send('POST', '/password', { body }), 204, 'a new password');
+    const reply = await login(account, account.phone.fresh(), NEW_PASSWORD);
+    expectStatus(reply, 200, 'the phone again');
+  });
+
+  it('[F10.1][A-9] a reset code from the admin unlocks the phone of a member', async () => {
+    const api = getApi();
+    const founder = await api.founder();
+    const member = await api.member(founder.householdId);
+    const account = { ...member, ...(await api.enableTotp(member.client)) };
+    await fail(account, 100);
+    await expectLocked(account, 'before');
+    const { code } = await api.resetCode(founder, member.id);
+    expectStatus(await api.resetPassword(member.username, code), 204, 'reset');
+    const reply = await login(account, account.phone.fresh(), NEW_PASSWORD);
+    expectStatus(reply, 200, 'the phone again');
+  });
+
+  it('[F10.1][A-3] before the lock a backup code starts the count again', async () => {
+    const api = getApi();
+    const account = await api.totpAccount();
+    await fail(account, 99);
+    expectStatus(await login(account, account.backupCodes[0] ?? ''), 200, 'a backup code');
+    await fail(account, 1);
+    expectStatus(await login(account, account.phone.fresh()), 200, 'the phone');
+  });
+
+  it('[F10.1][A-3] a new phone unlocks it too', async () => {
+    const api = getApi();
+    const account = await api.totpAccount();
+    await fail(account, 100);
+    const { client } = account;
+    const code = account.backupCodes[0] ?? '';
+    expectStatus(await stepUp(client, PASSWORD, code), 204, 'a backup code in a step-up');
+    const replace = await client.send('POST', '/totp/replace', { body: {} });
+    expectStatus(replace, 200, 'replace');
+    const phone = new Authenticator((replace.body as { secret: string }).secret, api.clock);
+    const confirm = await client.send('POST', '/totp/confirm', { body: { code: phone.code() } });
+    expectStatus(confirm, 200, 'confirm');
+    expectStatus(await login(account, phone.fresh()), 200, 'the new phone');
   });
 });
 
@@ -496,9 +635,62 @@ describe('[F2.3][A-4] step-up before a sensitive action', () => {
   });
 });
 
+describe('[F10.1][A-4] changing the password with TOTP on', () => {
+  const getApi = useApi();
+  const change = (client: Client, currentPassword = PASSWORD): Promise<Reply> =>
+    client.send('POST', '/password', { body: { currentPassword, newPassword: NEW_PASSWORD } });
+
+  it('[F10.1][A-4] a stolen session and the password are not enough: a step-up is needed', async () => {
+    const api = getApi();
+    const account = await api.totpAccount();
+    for (const [what, password] of [
+      ['the right password', PASSWORD],
+      ['a wrong one', WRONG_PASSWORD],
+    ] as const) {
+      const refused = await change(account.client, password);
+      expectStatus(refused, 403, what);
+      expect(refused.body, what).toEqual({ error: 'step_up_required' });
+    }
+    await api.stepUp(account);
+    api.clock.advance(5 * MINUTE + SECOND);
+    expectStatus(await change(account.client), 403, 'an old step-up');
+    expectStatus(await api.client().login(account.username), 200, 'nothing has changed');
+
+    await api.stepUp(account);
+    const wrong = await change(account.client, WRONG_PASSWORD);
+    expectStatus(wrong, 403, 'a wrong password after the step-up');
+    expect(wrong.body).toEqual({ error: 'wrong_password' });
+    expectStatus(await change(account.client), 204, 'both');
+    expectStatus(await api.client().login(account.username, NEW_PASSWORD), 200, 'the new one');
+    // New rights were for the old identifier only.
+    expectStatus(await sensitive(account.client), 403, 'the step-up is over');
+  });
+
+  it('[F10.1][A-1] without TOTP the password is enough, also when a setup was left halfway', async () => {
+    const { client } = await getApi().account();
+    const setup = await client.send('POST', '/totp/setup', { body: { password: PASSWORD } });
+    expectStatus(setup, 200, 'setup');
+    expectStatus(await change(client), 204, 'change');
+  });
+
+  it('[F10.1][A-4] a change that began before TOTP was turned on does not go through', async () => {
+    const api = getApi();
+    const { id, username, client } = await api.account();
+    let changing: Promise<Reply> | undefined;
+    await holdingLocks(api.admin, async (tx, waiting) => {
+      // What turning TOTP on does: it holds the credentials and ends the other sessions.
+      await tx`select from user_credentials where user_id = ${id} for update`;
+      changing = change(client);
+      await waiting(1);
+      await tx`delete from sessions where user_id = ${id}`;
+    });
+    expect((await changing)?.status).toBe(401);
+    expectStatus(await api.client().login(username), 200, 'the old password');
+  });
+});
+
 describe('[F2.3][A-1] a password change at the same moment', () => {
   const getApi = useApi();
-  const NEW_PASSWORD = 'niebieski czajnik gwizdze cicho';
 
   beforeAll(async () => {
     // Lets a test stop a request right after it stored a session, before the commit.
@@ -513,12 +705,14 @@ describe('[F2.3][A-1] a password change at the same moment', () => {
   const ROTATING: Record<string, () => Promise<{ owner: Client; send: () => Promise<Reply> }>> = {
     'POST /login/totp': async () => {
       const account = await getApi().totpAccount();
+      await getApi().stepUp(account);
       const client = await getApi().passwordOnly(account.username);
       return { owner: account.client, send: () => giveCode(client, account.phone.fresh()) };
     },
     'POST /step-up': async () => {
       const account = await getApi().totpAccount();
       const client = await getApi().signIn(account);
+      await getApi().stepUp(account);
       return { owner: account.client, send: () => stepUp(client, PASSWORD, account.phone.fresh()) };
     },
     'POST /households': async () => {

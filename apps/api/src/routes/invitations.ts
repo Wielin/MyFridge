@@ -32,7 +32,8 @@ export function invitationRoutes(app: FastifyInstance, services: Services): void
 
   app.post(
     '/households/:householdId/invitations',
-    { config: { access: { kind: 'household', role: 'admin', ids } } },
+    // Sensitive: whoever comes in stays, also after the admin ends a stolen session.
+    { config: { access: { kind: 'household', role: 'admin', ids, stepUp: true } } },
     async (request, reply) => {
       emptyBody.parse(request.body ?? {});
       const { id, token, expiresAt } = await creating(request, async (tx, member) => {

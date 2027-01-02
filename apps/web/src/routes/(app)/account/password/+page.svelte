@@ -4,6 +4,7 @@
   import Field from '#lib/Field.svelte';
   import FormError from '#lib/FormError.svelte';
   import NewPassword from '#lib/NewPassword.svelte';
+  import StepUp from '#lib/StepUp.svelte';
   import Title from '#lib/Title.svelte';
   import type { PageProps } from './$types';
 
@@ -46,3 +47,4 @@
   <NewPassword label="Nowe hasło" bind:value={password} />
   <div><button>Zmień hasło</button></div>
 </form>
+{#if action.waiting !== undefined}<StepUp {action} />{/if}

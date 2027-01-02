@@ -21,6 +21,12 @@ const CIPHER = 'aes-256-gcm';
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 
+/**
+ * After so many wrong codes without a right one the phone is locked (NIST SP 800-63B-4, 3.2.2): the
+ * limits of A-2 alone leave about 450 guesses a day to somebody who has the password.
+ */
+const MAX_FAILURES_IN_A_ROW = 100;
+
 const BACKUP_CODES = 10;
 /** 120 bits: 24 characters of base32. */
 const BACKUP_CODE_BYTES = 15;
@@ -132,7 +138,7 @@ export class Totp {
     const counted = countedAttempt(row, now);
     const step = matchingStep(this.#decrypt(row.pendingSecret, userId), code, now);
     if (step === undefined) {
-      await saveFailure(tx, userId, counted);
+      await saveFailure(tx, row, counted);
       return undefined;
     }
     await tx
@@ -145,11 +151,13 @@ export class Totp {
   /**
    * Checks and uses up a TOTP or a backup code, with one counter of wrong ones per account.
    * False: a wrong code, already counted, so the caller must let the transaction commit. Throws
-   * 429 when the limit is reached. The lock on the row puts parallel attempts in a queue.
+   * 429 when the limit is reached, and 403 for a code from a locked phone; backup codes cannot be
+   * guessed, so they work on. The lock on the row puts parallel attempts in a queue.
    */
   async useCode(tx: Tx, userId: string, code: string, now: Date): Promise<boolean> {
     const row = await lockedRow(tx, userId);
     if (row?.secret == null) return false;
+    refuseLocked(row, code);
     const counted = countedAttempt(row, now);
 
     const save = (values: Partial<typeof totpCredentials.$inferInsert>): Promise<unknown> =>
@@ -162,7 +170,9 @@ export class Totp {
         .where(and(eq(backupCodes.userId, userId), eq(backupCodes.codeHash, codeHash)))
         .returning({ userId: backupCodes.userId });
       if (used.length > 0) {
-        await save(NO_FAILURES);
+        // Whoever was guessing still has the password, so a locked phone stays locked.
+        const { failuresInARow } = isLocked(row) ? row : NO_FAILURES;
+        await save({ ...NO_FAILURES, failuresInARow });
         await audit(tx, 'auth.backup_code_used', { actorUserId: userId });
         return true;
       }
@@ -173,14 +183,31 @@ export class Totp {
         return true;
       }
     }
-    await saveFailure(tx, userId, counted);
+    await saveFailure(tx, row, counted);
     return false;
   }
 }
 
-const NO_FAILURES = { failures: 0, lastFailureAt: null, blockedUntil: null };
+const NO_FAILURES = { failures: 0, failuresInARow: 0, lastFailureAt: null, blockedUntil: null };
 
 type Credentials = typeof totpCredentials.$inferSelect;
+
+const isLocked = (row: Credentials): boolean => row.failuresInARow >= MAX_FAILURES_IN_A_ROW;
+
+function refuseLocked(row: Credentials, code: string): void {
+  if (isLocked(row) && backupCodeHash(code) === undefined) throw new ApiError(403, 'totp_locked');
+}
+
+/** For a step-up, before the password: the refusal must not tell whether that was right. */
+export async function refuseLockedPhone(tx: Tx, userId: string, code: string): Promise<void> {
+  const [row] = await tx.select().from(totpCredentials).where(eq(totpCredentials.userId, userId));
+  if (row !== undefined) refuseLocked(row, code);
+}
+
+/** With a new password: whoever was guessing codes no longer gets as far as the code. */
+export async function forgetWrongCodes(tx: Tx, userId: string): Promise<void> {
+  await tx.update(totpCredentials).set(NO_FAILURES).where(eq(totpCredentials.userId, userId));
+}
 
 /** The counter as it will be if this attempt fails. Throws 429 when the limit is reached. */
 function countedAttempt(row: Credentials, now: Date): Failures {
@@ -193,9 +220,17 @@ function countedAttempt(row: Credentials, now: Date): Failures {
   return attempt.counted;
 }
 
-async function saveFailure(tx: Tx, userId: string, counted: Failures): Promise<void> {
-  await tx.update(totpCredentials).set(counted).where(eq(totpCredentials.userId, userId));
+async function saveFailure(tx: Tx, row: Credentials, counted: Failures): Promise<void> {
+  const { userId } = row;
+  const failuresInARow = row.failuresInARow + 1;
+  await tx
+    .update(totpCredentials)
+    .set({ ...counted, failuresInARow })
+    .where(eq(totpCredentials.userId, userId));
   await audit(tx, 'auth.totp_failed', { actorUserId: userId });
+  if (failuresInARow === MAX_FAILURES_IN_A_ROW) {
+    await audit(tx, 'auth.totp_locked', { actorUserId: userId });
+  }
 }
 
 async function lockedRow(tx: Tx, userId: string): Promise<Credentials | undefined> {

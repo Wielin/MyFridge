@@ -78,6 +78,7 @@ export const totpCredentials = pgTable('totp_credentials', {
   pendingSecret: bytea('pending_secret'),
   lastUsedStep: bigint('last_used_step', { mode: 'number' }),
   failures: integer('failures').notNull().default(0),
+  failuresInARow: integer('failures_in_a_row').notNull().default(0),
   lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
   blockedUntil: timestamp('blocked_until', { withTimezone: true }),
 });

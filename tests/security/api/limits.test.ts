@@ -6,6 +6,7 @@ import {
   Client,
   expectStatus,
   MINUTE,
+  NEW_PASSWORD,
   PASSWORD,
   PROXY,
   SECOND,
@@ -149,7 +150,7 @@ describe('[F2.1][A-2] login attempts per account', () => {
     expect(statuses(replies)).toEqual([403, 403, 403, 403, 403, 429]);
     const correct = await change(PASSWORD);
     expectStatus(correct, 429, 'the right password during the block');
-    expectStatus(await api.client().login(username), 429, 'one counter with the login');
+    expectStatus(await api.client().login(username), 200, 'the login has a counter of its own');
     api.clock.advance(secondsToWait(correct) * SECOND + SECOND);
     expectStatus(await api.client().login(username), 200, 'the password has not changed');
   });
@@ -168,6 +169,117 @@ describe('[F2.1][A-2] login attempts per account', () => {
         expect(row.includes(username) || row.includes(client.ip), name).toBe(false);
       }
     }
+  });
+});
+
+describe('[F10.1][A-2] failures without a session do not hold up somebody signed in', () => {
+  const getApi = useApi();
+  const reset = (username: string, client?: Client): Promise<Reply> =>
+    getApi().resetPassword(username, 'A'.repeat(43), NEW_PASSWORD, client);
+
+  /** What anybody can do who knows the login, also from the same home as its owner. */
+  const attack = async (username: string, home: string): Promise<void> => {
+    const api = getApi();
+    for (let i = 0; i < 3; i += 1) {
+      await api.client().login(username, WRONG);
+      await reset(username);
+    }
+    for (let i = 0; i < 6; i += 1) await api.client(home).login(uniqueUsername('nikt'), WRONG);
+    // Guard: both blocks are on.
+    expectStatus(await api.client().login(username), 429, 'the login');
+    expectStatus(await api.client(home).login(uniqueUsername('nikt')), 429, 'the address');
+  };
+
+  it('[F10.1][A-2] an admin under attack can still step up and remove the attacker', async () => {
+    const api = getApi();
+    const founder = await api.founder();
+    const hostile = await api.member(founder.householdId);
+    await attack(founder.username, founder.client.ip);
+    await api.stepUp(founder);
+    const url = `/households/${founder.householdId}/members/${hostile.id}`;
+    expectStatus(await founder.client.send('DELETE', url, { body: {} }), 204, 'remove');
+    expect(await api.membershipsOf(hostile.id)).toEqual([]);
+  });
+
+  /** Every check of the password in a session, besides the step-up. */
+  const CHECKS: Record<string, (client: Client, password: string) => Promise<Reply>> = {
+    'POST /password': (client, currentPassword) =>
+      client.send('POST', '/password', { body: { currentPassword, newPassword: NEW_PASSWORD } }),
+    'POST /totp/setup': (client, password) =>
+      client.send('POST', '/totp/setup', { body: { password } }),
+    'DELETE /account': (client, password) =>
+      client.send('DELETE', '/account', { body: { password } }),
+  };
+
+  it.each(Object.entries(CHECKS))('[F10.1][A-2] nor is %s blocked', async (route, send) => {
+    const api = getApi();
+    const { username, client } = await api.account();
+    await attack(username, client.ip);
+    const reply = await send(client, PASSWORD);
+    expect(reply.status, `${route}: ${reply.text}`).toBeLessThan(300);
+  });
+
+  it('[F10.1][A-2] all checks in a session have one counter, which a right password clears', async () => {
+    const api = getApi();
+    const { username, client } = await api.account();
+    const second = api.client();
+    expectStatus(await second.login(username), 200, 'another session of the account');
+    const other = await api.account();
+    const sends = Object.entries(CHECKS);
+    const wrongStepUp = (): Promise<Reply> =>
+      client.copy().send('POST', '/step-up', { body: { password: WRONG, code: '123456' } });
+    for (const [route, send] of sends) {
+      expectStatus(await send(client.copy(), WRONG), 403, `1st round, ${route}`);
+    }
+    expectStatus(await wrongStepUp(), 403, 'step-up');
+    expectStatus(await wrongStepUp(), 403, 'step-up again');
+    let wait = 0;
+    for (const [route, send] of sends) {
+      const blocked = await send(client.copy(), PASSWORD);
+      expectStatus(blocked, 429, `the right password, ${route}`);
+      wait = secondsToWait(blocked);
+    }
+    expectStatus(await wrongStepUp(), 429, 'step-up during the block');
+    const setup = { body: { password: PASSWORD } };
+    expectStatus(await second.send('POST', '/totp/setup', setup), 429, 'another session');
+    const again = api.client();
+    expectStatus(await again.login(username), 200, 'a new login');
+    expectStatus(await again.send('POST', '/totp/setup', setup), 429, 'gives no new attempts');
+    expectStatus(await other.client.send('POST', '/totp/setup', setup), 200, 'another account');
+
+    api.clock.advance(wait * SECOND + SECOND);
+    expectStatus(await client.send('POST', '/totp/setup', setup), 200, 'after the block');
+    for (let i = 0; i < 4; i += 1) expectStatus(await wrongStepUp(), 403, 'counted from zero');
+    expectStatus(await client.send('POST', '/totp/setup', setup), 200, 'not blocked yet');
+  });
+
+  it('[F10.1][A-2] parallel guesses in a session do not get past the limit, nor does a restart', async () => {
+    const api = getApi();
+    const { client } = await api.account();
+    const guess = (from: Client): Promise<Reply> =>
+      from.send('POST', '/totp/setup', { body: { password: WRONG } });
+    const replies = await Promise.all(Array.from({ length: 20 }, () => guess(client.copy())));
+    const count = (status: number): number =>
+      replies.filter((reply) => reply.status === status).length;
+    expect({ checked: count(403), blocked: count(429) }).toEqual({ checked: 5, blocked: 15 });
+    const restarted = new Client(api.newApp());
+    restarted.cookie = client.cookie;
+    expectStatus(await guess(restarted), 429, 'after a restart');
+  });
+
+  it('[F10.1][A-11] the counter of a session goes with the account', async () => {
+    const api = getApi();
+    const counters = async (): Promise<unknown[]> => [
+      ...(await api.admin`select key_hash from login_attempts order by key_hash`),
+    ];
+    const before = await counters();
+    const { client } = await api.account();
+    const remove = (password: string): Promise<Reply> =>
+      client.send('DELETE', '/account', { body: { password } });
+    expectStatus(await remove(WRONG), 403, 'a wrong password');
+    expect(await counters()).toHaveLength(before.length + 1);
+    expectStatus(await remove(PASSWORD), 204, 'delete');
+    expect(await counters()).toEqual(before);
   });
 });
 

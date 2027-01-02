@@ -325,6 +325,40 @@ describe('[F2.3][A-3] backup codes', () => {
     expect(await loginWith(api, username, account.phone.fresh()), 'the phone').toBe(200);
   });
 
+  it('[F10.1][A-4] new ones end the other sessions: somebody may have come in with an old one', async () => {
+    const api = getApi();
+    const account = await api.totpAccount();
+    const intruder = await api.passwordOnly(account.username);
+    const code = first(account.backupCodes);
+    expectStatus(await post(intruder, '/login/totp', { code }), 200, 'an old code');
+    const stranger = await api.totpAccount();
+    await api.stepUp(account);
+    expectStatus(await post(account.client, '/totp/backup-codes'), 200, 'renewal');
+    expect((await intruder.send('GET', '/session')).status, 'the other session').toBe(401);
+    expect((await account.client.send('GET', '/session')).status, 'this session').toBe(200);
+    expect((await stranger.client.send('GET', '/session')).status, 'another account').toBe(200);
+  });
+
+  it('[F10.1][A-4] a login with an old code that is just being stored ends too', async () => {
+    const api = getApi();
+    const account = await api.totpAccount();
+    await api.stepUp(account);
+    const stored = randomBytes(32);
+    let renewing: Promise<Reply> | undefined;
+    await holdingLocks(api.admin, async (tx, waiting) => {
+      // What a login does: it holds the credentials until its session is stored.
+      await tx`select from user_credentials where user_id = ${account.id} for update`;
+      renewing = post(account.client, '/totp/backup-codes');
+      await waiting(1);
+      const now = api.clock.now();
+      await tx`
+        insert into sessions (token_hash, user_id, created_at, last_seen_at, expires_at)
+        values (${stored}, ${account.id}, ${now}, ${now}, ${new Date(now.getTime() + 60_000)})`;
+    });
+    expect((await renewing)?.status).toBe(200);
+    expect(await api.admin`select from sessions where token_hash = ${stored}`).toHaveLength(0);
+  });
+
   it('[F2.3][A-4] two renewals at once leave one set', async () => {
     const api = getApi();
     const account = await api.totpAccount();

@@ -21,7 +21,10 @@
   <Title text="Nowe kody zapasowe" />
   <h1>Nowe kody zapasowe</h1>
   {#if action.failure !== undefined}<FormError message={action.failure} />{/if}
-  <p>Zastąpią wszystkie dotychczasowe, także te jeszcze nieużyte.</p>
+  <p>
+    Zastąpią wszystkie dotychczasowe, także te jeszcze nieużyte. Pozostałe urządzenia zostaną
+    wylogowane.
+  </p>
   <div><button type="button" onclick={renew}>Utwórz nowe kody</button></div>
 {/if}
 {#if action.waiting !== undefined}<StepUp {action} />{/if}

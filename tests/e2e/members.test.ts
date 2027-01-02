@@ -12,18 +12,13 @@ import {
   replaceClipboard,
   test,
   timeIn,
+  confirmIdentity,
+  stepUp,
 } from './helpers/app.ts';
 
 const alert = 'alert';
 const row = (page: Page, name: string) => page.getByRole('listitem').filter({ hasText: name });
 const dialog = (page: Page) => page.getByRole('dialog');
-const stepUp = (page: Page) => page.getByRole('dialog', { name: 'Potwierdź tożsamość' });
-
-async function confirmIdentity(page: Page, password: string, code = ''): Promise<void> {
-  await stepUp(page).getByLabel('Hasło').fill(password);
-  await stepUp(page).getByLabel('Kod').fill(code);
-  await stepUp(page).getByRole('button', { name: 'Potwierdź' }).click();
-}
 
 /** Clicks an action of a member and agrees to the question. */
 async function act(page: Page, name: string, action: string): Promise<void> {

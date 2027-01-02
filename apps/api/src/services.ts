@@ -36,6 +36,7 @@ export type AuditEvent =
   | 'auth.totp_enabled'
   | 'auth.totp_replaced'
   | 'auth.totp_failed'
+  | 'auth.totp_locked'
   | 'auth.backup_codes_renewed'
   | 'auth.backup_code_used'
   | 'auth.stepped_up'
@@ -77,9 +78,10 @@ export interface Services {
 }
 
 /**
- * The one place that checks what opens an account without a session, a password or a reset code, so
- * that every check is limited per account and per address (A-2, ZN5), with one counter, and does
- * not show whether the account exists (ZN6).
+ * The one place that checks passwords and reset codes, so that every check is limited (A-2, ZN5).
+ * Without a session the limits are per login and per address, and do not show whether the account
+ * exists (ZN6). Anybody can fill those counters, so somebody signed in has another one: otherwise
+ * a member could keep the admin from every sensitive action, also from being removed.
  */
 export class PasswordCheck {
   readonly #database: Database;
@@ -133,23 +135,60 @@ export class PasswordCheck {
 
   /** Undefined: wrong password or no such account. Throws 429 when the limit is reached. */
   verify(username: string, password: string, ip: string): Promise<Verified | undefined> {
-    return this.limited(username, ip, async () => {
-      // The login context sees at most this one account.
-      const [account] = await this.#database.withLogin(username, (tx) =>
-        tx.select().from(userCredentials),
-      );
-      await this.prepare();
-      const encoded = account?.passwordHash ?? (await this.#decoy) ?? '';
-      const matches = await this.#passwords.verify(encoded, normalizePassword(password));
-      if (!matches || account === undefined) return undefined;
-      return { userId: account.userId, passwordHash: account.passwordHash };
-    });
+    return this.limited(username, ip, () => this.#match(username, password));
+  }
+
+  /**
+   * The same for the account of a session, which must not serve to guess the password. No limit
+   * per address: whoever has the session guesses only this one password. With `thenCode` a right
+   * password clears nothing yet: the caller does it after the code (forgetOwnAttempts), or the
+   * attempts that are left would tell that the password was right.
+   */
+  async verifyOwn(
+    user: { id: string; username: string },
+    password: string,
+    { thenCode = false }: { thenCode?: boolean } = {},
+  ): Promise<Verified | undefined> {
+    const attempt = await this.#database.withUser(user.id, (tx) =>
+      countAccountAttempt(tx, `session:${user.id}`, this.#now()),
+    );
+    if (!attempt.allowed) throw tooMany('too_many_attempts', attempt.retryAfterSeconds);
+    const verified = await this.#match(user.username, password);
+    if (verified !== undefined && !thenCode) {
+      await this.#database.withUser(user.id, forgetOwnAttempts);
+    }
+    return verified;
+  }
+
+  /** After an account is gone: the key of its counter is a hash of the login (A-11). */
+  async forgetLogin(username: string): Promise<void> {
+    await this.#database.withLogin(username, (tx) => tx.delete(loginAttempts));
+  }
+
+  async #match(username: string, password: string): Promise<Verified | undefined> {
+    // The login context sees at most this one account.
+    const [account] = await this.#database.withLogin(username, (tx) =>
+      tx.select().from(userCredentials),
+    );
+    await this.prepare();
+    const encoded = account?.passwordHash ?? (await this.#decoy) ?? '';
+    const matches = await this.#passwords.verify(encoded, normalizePassword(password));
+    if (!matches || account === undefined) return undefined;
+    return { userId: account.userId, passwordHash: account.passwordHash };
   }
 }
 
-/** Counts in the database, one attempt at a time per account; needs the login context. */
-async function countAccountAttempt(tx: Tx, username: string, now: Date): Promise<Attempt> {
-  const keyHash = createHash('sha256').update(username).digest();
+/** In a context of the user. Without WHERE: the policy leaves only the own counter and old ones. */
+export async function forgetOwnAttempts(tx: Tx): Promise<void> {
+  await tx.delete(loginAttempts);
+}
+
+/**
+ * Counts in the database, one attempt at a time per key: a username in its login context or
+ * `session:<user id>` in a context of that user. The policies compute the same keys.
+ */
+async function countAccountAttempt(tx: Tx, key: string, now: Date): Promise<Attempt> {
+  const keyHash = createHash('sha256').update(key).digest();
   // The row exists before it is locked, so that two first attempts wait for each other too.
   await tx
     .insert(loginAttempts)

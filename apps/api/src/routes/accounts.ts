@@ -21,11 +21,12 @@ import {
   deleteOtherSessions,
   deleteSession,
   insertSession,
+  isSteppedUp,
   rotateSession,
   sessionCookie,
   sessionTokenHash,
 } from '../sessions.ts';
-import { isTotpEnabled } from '../totp.ts';
+import { forgetWrongCodes, isTotpEnabled } from '../totp.ts';
 
 /** The same for an unknown, a used and an expired code. */
 export const invalidFounderCode = (): ApiError => new ApiError(403, 'invalid_founder_code');
@@ -169,14 +170,22 @@ export function accountRoutes(app: FastifyInstance, services: Services): void {
       const body = changePasswordBody.parse(request.body ?? {});
       const session = sessionOf(request);
       const { userId } = session;
-      const [user] = await database.withUser(userId, (tx) =>
-        tx.select({ username: users.username }).from(users).where(eq(users.id, userId)),
-      );
+      const user = await database.withUser(userId, async (tx) => {
+        const [row] = await tx
+          .select({ id: users.id, username: users.username })
+          .from(users)
+          .where(eq(users.id, userId));
+        return row && { ...row, hasTotp: await isTotpEnabled(tx, userId) };
+      });
       if (user === undefined) throw unauthorized();
       checkNewPassword(body.newPassword, user.username);
+      // Not in the route registry: an account without TOTP cannot step up. Turning TOTP on in
+      // the meantime ends this session, and then it cannot be rotated below.
+      if (user.hasTotp && !isSteppedUp(session, now())) {
+        throw new ApiError(403, 'step_up_required');
+      }
       const wrong = (): ApiError => new ApiError(403, 'wrong_password');
-      // Limited like a login: a stolen session must not serve to guess the password.
-      const account = await passwordCheck.verify(user.username, body.currentPassword, request.ip);
+      const account = await passwordCheck.verifyOwn(user, body.currentPassword);
       if (account === undefined) throw wrong();
       const passwordHash = await passwords.hash(normalizePassword(body.newPassword));
       const at = now();
@@ -194,6 +203,7 @@ export function accountRoutes(app: FastifyInstance, services: Services): void {
           .returning({ userId: userCredentials.userId });
         // Another change was faster, so the password given here is no longer the current one.
         if (changed.length === 0) throw wrong();
+        await forgetWrongCodes(tx, userId);
         await deleteOtherSessions(tx, session);
         await audit(tx, 'auth.password_changed', { actorUserId: userId });
         // Somebody may hold a copy of this very cookie: that is often why a password is changed.
